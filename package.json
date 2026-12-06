@@ -1,0 +1,45 @@
+{
+  "name": "dsh-providers-hub-magpie",
+  "version": "0.1.0",
+  "description": "dsh-providers-hub 的 Magpie 适配（二创）：魔搭 ModelScope / 七牛云 AI / 百智云三家 API Key 渠道，零浏览器依赖，手机上直接可用",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src/*.mjs",
+    "README.md",
+    "LICENSE",
+    "NOTICE.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "modelscope",
+    "qiniu",
+    "baizhi",
+    "dsh-providers-hub"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Blackcat-guo/dsh-providers-hub-magpie.git"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "magpie": {
+    "name": "Providers Hub（二创 · 手机优先）",
+    "summary": {
+      "en": "Self-built Magpie port of dsh-providers-hub: ModelScope, Qiniu AI and BaiZhiCloud channels that sign in with an API key only, no desktop browser needed.",
+      "zh": "dsh-providers-hub 的 Magpie 二创：魔搭 ModelScope、七牛云 AI、百智云三条只填 API Key 就能用的渠道，不依赖桌面浏览器，手机上直接可用。"
+    }
+  }
+}
