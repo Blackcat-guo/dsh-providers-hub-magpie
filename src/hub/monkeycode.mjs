@@ -219,7 +219,7 @@ function cookieOf(credential) {
 
 function platformHeaders(cookie, site) {
   return {
-    cookie,
+    ...(typeof cookie === 'string' && cookie !== '' ? { cookie } : {}),
     accept: 'application/json',
     referer: `${site.platformBaseUrl}/`,
     'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -235,6 +235,108 @@ function describeFailure(status, text) {
     return `网页登录态未生效（HTTP ${status}）—— 平台接口只认已登录的会话，请重新浏览器登录`
   }
   return `平台接口返回 HTTP ${status}${suffix}`
+}
+
+/** 登录类请求头：不带 cookie，只带浏览器形状（平台按 referer/UA 校验）。 */
+function loginHeaders(site) {
+  const { cookie: _drop, ...rest } = platformHeaders(undefined, site)
+  return { ...rest, 'content-type': 'application/json' }
+}
+
+/** 从登录响应的 Set-Cookie 里挑出会话 cookie（`{name}={value}`）。 */
+function sessionCookieFromResponse(response) {
+  const list = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie')].filter(Boolean)
+  for (const raw of list) {
+    const first = String(raw ?? '').split(';')[0].trim()
+    if (first.startsWith(`${SESSION_COOKIE_NAME}=`)) {
+      const value = first.slice(SESSION_COOKIE_NAME.length + 1)
+      if (value.length > 0) return first
+    }
+  }
+  return undefined
+}
+
+/**
+ * 解一次公共 Cap 验证（登录 / 签到共用同一对接口）。
+ * 拿不到题面或兑换失败只返回空串：登录页允许 captcha_token 为空
+ * （`captchaEnabled` 关掉的部署就是这么过的），由服务端判定。
+ */
+async function solvePublicCaptcha(site) {
+  try {
+    const challengeResult = await platformRequest(undefined, `${site.platformBaseUrl}/api/v1/public/captcha/challenge`, { method: 'POST', body: {} }, site)
+    if (!challengeResult.ok) return ''
+    const envelope = unwrapEnvelope(challengeResult.data)
+    if (!envelope.ok) return ''
+    const challenge = readCapChallenge(envelope.value)
+    if ('error' in challenge) return ''
+    const solutions = await capSolveChallengeYielding(challenge.token, challenge.challenge)
+    const redeemResult = await platformRequest(undefined, `${site.platformBaseUrl}/api/v1/public/captcha/redeem`, { method: 'POST', body: { token: challenge.token, solutions } }, site)
+    if (!redeemResult.ok) return ''
+    const redeemEnvelope = unwrapEnvelope(redeemResult.data)
+    if (!redeemEnvelope.ok) return ''
+    return readCapToken(redeemEnvelope.value) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 官网账号密码登录（**手机 Firefox 也走这条**，不需要 Chromium）：
+ *   ① 本地解 Cap 验证 → captcha_token
+ *   ② `POST /api/v1/users/password-login {email, password, captcha_token}`
+ *      → 会话 cookie 在 **Set-Cookie**（HttpOnly，页面 JS 读不到，服务端能拿）
+ *   ③ 用会话换网关 Key + 读稳定身份
+ * 官方登录页只开 password / github / google / baizhi 四种；后三种实测
+ * 10626「该登录方式暂未启用」，所以手机端只剩账号密码这条路。
+ */
+export async function passwordLoginForSite(site, email, password) {
+  const account = String(email ?? '').trim()
+  const secret = String(password ?? '')
+  if (account === '') throw new Error('账号（邮箱）必填')
+  if (secret === '') throw new Error('密码必填')
+  const captchaToken = await solvePublicCaptcha(site)
+  let response
+  try {
+    response = await fetch(`${site.platformBaseUrl}/api/v1/users/password-login`, {
+      method: 'POST',
+      headers: loginHeaders(site),
+      body: JSON.stringify({ email: account, password: secret, captcha_token: captchaToken }),
+      signal: AbortSignal.timeout(site.timeoutMs),
+    })
+  } catch (error) {
+    throw new Error(`登录请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  const text = await response.text().catch(() => '')
+  if (!response.ok) {
+    // 403 不是「会话过期」（这条路上还没有会话）：多半是验证题 / 风控拦下
+    const excerpt = text.replace(/\s+/g, ' ').trim().slice(0, 120)
+    const hint = response.status === 403
+      ? '登录接口拒绝（HTTP 403）—— 验证题可能没通过或被风控拦下，重试一次；仍失败就用「手动粘贴」'
+      : `登录接口返回 HTTP ${response.status}`
+    throw new Error(excerpt === '' ? hint : `${hint}：${excerpt}`)
+  }
+  let json
+  try {
+    json = JSON.parse(text)
+  } catch {
+    throw new Error(`登录接口返回了非 JSON 响应：${text.replace(/\s+/g, ' ').trim().slice(0, 120)}`)
+  }
+  const envelope = unwrapEnvelope(json)
+  if (!envelope.ok) throw new Error(`登录失败：${envelope.error}（账号或密码不对，或验证题没过）`)
+  const cookie = sessionCookieFromResponse(response)
+  if (cookie === undefined) throw new Error('登录成功但响应里没有会话 cookie（上游形态可能已变）')
+  const exchanged = await exchangeSessionForKey(cookie, site)
+  if (!exchanged.ok) throw new Error(`已登录，但换取网关 Key 失败：${exchanged.error}`)
+  const profile = await fetchProfile(cookie, site).catch(() => undefined)
+  return {
+    access_token: exchanged.apiKey,
+    signing_secret: exchanged.signingSecret,
+    session_cookie: cookie,
+    ...(profile?.userId !== undefined ? { user_id: profile.userId } : {}),
+    ...(profile?.nickname !== undefined ? { nickname: profile.nickname } : {}),
+  }
 }
 
 /** 发平台请求并解 JSON（「200 + HTML」是 SPA catch-all 的假 200，必须拦）。 */
@@ -776,8 +878,11 @@ async function readSessionCookieViaCdp(port, site) {
   }
 }
 
-/** 本地页 HTML：浏览器登录状态区 + 手动粘贴表单。 */
-function renderLoginPage(site) {
+/**
+ * 本地页 HTML：账号密码登录（手机可用）+ 浏览器登录（桌面 Chromium）+ 手动粘贴。
+ * `hasChromium=false`（手机）时不显示浏览器登录那一节。
+ */
+function renderLoginPage(site, { hasChromium } = { hasChromium: true }) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 ${site.displayName}</title>
@@ -796,12 +901,19 @@ button:disabled{background:#444;cursor:not-allowed}
 details{margin-top:8px;font-size:12px;color:#666}
 </style></head><body>
 <h2>登录 ${site.displayName}</h2>
-<p style="font-size:13px;color:#9ca3af">推荐浏览器登录（自动换取网关 Key）；或手动粘贴凭据。</p>
+<p style="font-size:13px;color:#9ca3af">推荐账号密码登录（插件替你调官网接口，自动换取网关 Key）；桌面有 Chromium 时可走浏览器登录；也可手动粘贴凭据。</p>
 
-<h3>方式一：浏览器登录</h3>
-<div id="status">正在拉起浏览器窗口（独立临时 profile）……<br>请在弹出的浏览器里完成官方页面登录，本页会自动继续。</div>
+<h3>方式一：账号密码登录（手机可用，自动换 Key）</h3>
+<div style="font-size:12px;color:#9ca3af">用 MonkeyCode 官网的账号（邮箱）+ 密码。插件本地解验证题、直连官网登录接口，拿到会话后立刻换取网关 Key —— 不需要 Chrome，手机 Firefox 也能用。</div>
+<label>账号（邮箱）</label><input id="acct" inputmode="email" autocomplete="username" placeholder="you@example.com">
+<label>密码</label><input id="pwd" type="password" autocomplete="current-password">
+<button id="pwd-go">登录并自动换取 Key</button>
+<div id="pwdmsg"></div>
 
-<h3>方式二：手动粘贴</h3>
+${hasChromium ? `<h3>方式二：浏览器登录（桌面 Chromium）</h3>
+<div id="status">正在拉起浏览器窗口（独立临时 profile）……<br>请在弹出的浏览器里完成官方页面登录，本页会自动继续。</div>` : ''}
+
+<h3>方式三：手动粘贴</h3>
 <label>API Key（oma_…）</label><input id="key">
 <label>签名密钥（signing_secret，48 位）</label><input id="secret">
 <label>会话 cookie（可选，HttpOnly —— 从浏览器 DevTools 的 Cookies 里复制）</label><input id="cookie" placeholder="${SESSION_COOKIE_NAME}=…">
@@ -812,6 +924,25 @@ details{margin-top:8px;font-size:12px;color:#666}
 const msg = (t) => { document.getElementById('msg').textContent = t };
 const token = new URLSearchParams(location.search).get('token') || '';
 const authHeaders = { authorization: 'Bearer ' + token };
+
+// 方式一：账号密码登录（服务端解 Cap 验证 → 官网登录 → 换 Key）
+document.getElementById('pwd-go').onclick = async () => {
+  const pwdMsg = document.getElementById('pwdmsg');
+  const acct = document.getElementById('acct').value.trim();
+  const pwd = document.getElementById('pwd').value;
+  if (!acct || !pwd) return (pwdMsg.textContent = '账号与密码都要填');
+  const btn = document.getElementById('pwd-go');
+  btn.disabled = true;
+  pwdMsg.textContent = '登录中（本地解验证题 → 官网登录 → 换 Key）…';
+  try {
+    const r = await fetch('/password-login', { method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ account: acct, password: pwd }) });
+    const j = await r.json();
+    if (j.ok) { pwdMsg.textContent = '登录成功，可以关闭此页面'; btn.textContent = '已登录'; return }
+    pwdMsg.textContent = '失败：' + (j.message || '未知错误');
+  } catch (e) { pwdMsg.textContent = '失败：' + e.message }
+  btn.disabled = false;
+};
 document.getElementById('go').onclick = async () => {
   const key = document.getElementById('key').value.trim();
   const secret = document.getElementById('secret').value.trim();
@@ -827,6 +958,7 @@ document.getElementById('go').onclick = async () => {
 };
 (async () => {
   const el = document.getElementById('status');
+  if (!el) return;
   while (true) {
     try {
       const r = await fetch('/login/status', { headers: authHeaders });
@@ -877,8 +1009,11 @@ async function beginLoginFor(site, openBrowser) {
     ok ? settleOk(value) : settleFail(value)
   }
 
+  // 本机有没有桌面 Chromium（决定页面是否给「浏览器登录」那一节）
+  const hasChromium = Boolean(findBrowser())
+
   // 浏览器登录状态机
-  let phase = 'starting' // starting → waiting-cookie → exchanging → done | error
+  let phase = hasChromium ? 'starting' : 'no-browser' // starting → waiting-cookie → exchanging → done | error | no-browser
   let phaseMessage = ''
   let browserSession
   let browserLoopStopped = false
@@ -909,12 +1044,24 @@ async function beginLoginFor(site, openBrowser) {
           return
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        res.end(renderLoginPage(site))
+        res.end(renderLoginPage(site, { hasChromium }))
         return
       }
       if (pathname === '/login/status') {
         if (!hasLoginAuthorization(req, loginToken)) return sendJson(403, { ok: false, message: 'forbidden' })
         return sendJson(200, { phase, ...(phaseMessage !== '' ? { message: phaseMessage } : {}) })
+      }
+      if (pathname === '/password-login' && req.method === 'POST') {
+        if (!isSameOriginPost(req, port)) return sendJson(403, { ok: false, message: 'cross-origin request refused' })
+        if (!hasLoginAuthorization(req, loginToken)) return sendJson(403, { ok: false, message: 'forbidden' })
+        const body = await new Response(req).json().catch(() => ({}))
+        try {
+          const credential = await passwordLoginForSite(site, body.account, body.password)
+          settle(true, credential)
+          return sendJson(200, { ok: true })
+        } catch (error) {
+          return sendJson(200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+        }
       }
       if (pathname === '/paste') {
         if (!isSameOriginPost(req, port)) return sendJson(403, { ok: false, message: 'cross-origin request refused' })
@@ -958,8 +1105,10 @@ async function beginLoginFor(site, openBrowser) {
     throw error
   })
 
-  // 浏览器登录路（服务端循环；失败不阻塞粘贴路 —— phase 停在 error 即可）
+  // 浏览器登录路（服务端循环；失败不阻塞其它路 —— phase 停在 error 即可）
+  // 本机没有 Chromium（手机）时整条路不起，phase 停 'no-browser'，页面也不显示这一节。
   void (async () => {
+    if (!hasChromium) return
     try {
       phase = 'starting'
       browserSession = await launchLoginBrowser(site.platformBaseUrl)
@@ -1031,7 +1180,7 @@ function makeChannel(site) {
     modelHasSlash: true,
     fallbackModels: catalogOf(),
     beginLogin: (openBrowser) => beginLoginFor(site, openBrowser),
-    loginMethods: [{ label: '浏览器登录（官方页登录自动换 Key）或手动粘贴' }],
+    loginMethods: [{ label: '账号密码登录（手机可用）/ 浏览器登录 / 手动粘贴' }],
     // ⚠️ 无 refresh 端点（诚实标记）：网关 Key 是长期静态材料
     async refresh() {
       throw new Error('MonkeyCode 无自动续期：网关凭据是长期静态材料，失效后请重新登录')

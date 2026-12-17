@@ -25,8 +25,8 @@
 | AutoClaw（国际） | `hub-autoclaw` | 读取桌面端登录态，或粘贴凭据 | ✅ 粘贴 / ❌ 桌面导入 |
 | AutoClaw（国内） | `hub-autoclaw-cn` | 手机号 + 短信验证码；桌面端导入；粘贴凭据 | ✅ Firefox |
 | Loomy（讯飞） | `hub-loomy` | 本机登录页：微信扫码 / 手机短信 | ✅ Firefox |
-| MonkeyCode（国内） | `hub-monkeycode` | 登录页换 Key，或手动粘贴 Key + 签名密钥 | ✅ |
-| MonkeyCode（国际） | `hub-monkeycode-intl` | 同上 | ✅ |
+| MonkeyCode（国内） | `hub-monkeycode` | 账号密码登录（插件代调官网、自动换 Key）/ 桌面浏览器登录 / 手动粘贴 | ✅ Firefox |
+| MonkeyCode（国际） | `hub-monkeycode-intl` | 同上 | ✅ Firefox |
 | 千问办公（国际） | `hub-qwenwork-intl` | OAuth 设备流，本机回环回调 | ✅ Firefox |
 | 扣子 Coze | `coze` | 官方 CLI 设备码登录 | ✅ |
 | 玻尔·科学空间 | `hub-bohr` | 隔离 Chromium 窗口 / 桌面端导入 / 粘贴 `cpa_` Key | ⚠️ 仅粘贴 Key |
@@ -57,6 +57,9 @@ Magpie 里独立开关、独立额度、独立故障转移。
   本机登录页即可换取凭据（浏览器直连回调端口会被网络策略拦，贴回链接最稳）。
 - AutoClaw 国内站在手机 Firefox 里走「手机号 + 短信验证码」，和官网同一接口；
   国际站暂不支持短信，用粘贴凭据。
+- MonkeyCode 手机 Firefox 用「方式一：账号密码登录」：插件本地解 Cap 验证题 → 直连官网
+  `POST /api/v1/users/password-login` → 拿 Set-Cookie 里的 HttpOnly 会话 → 换网关 Key。
+  官网登录页只开 password / github / google / baizhi，后三种实测 10626「该登录方式暂未启用」。
 - 需要桌面 Chromium 的入口（Bohr 的隔离窗口、AutoClaw 桌面导入）在手机上
   会明确报错，不会卡住；请换用上表里的粘贴入口。
 
@@ -97,7 +100,7 @@ https://github.com/Blackcat-guo/dsh-providers-hub-magpie
 ## 开发
 
 ```bash
-npm test          # 67 项：入口、渠道、Gemini/Today 登录、回环服务器、手机登录
+npm test          # 69 项：入口、渠道、Gemini/Today 登录、回环服务器、手机登录
 ```
 
 ```text

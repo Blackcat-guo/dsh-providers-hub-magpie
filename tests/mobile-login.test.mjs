@@ -89,3 +89,61 @@ test('magicrew：组织码首探 /api/v1/auth/status?login_code=（前端原式�
     stub.restore()
   }
 })
+
+test('monkeycode：账号密码登录走「解验证题 → 官网登录 → 换 Key」三步', async () => {
+  const site = {
+    id: 'monkeycode',
+    displayName: 'MonkeyCode',
+    platformBaseUrl: 'https://mc.example.test',
+    gatewayBaseUrl: 'https://proxy.mc.example.test/v1',
+    apiKeysPath: '/api/v1/users/api-keys',
+    timeoutMs: 5000,
+  }
+  const calls = []
+  const stub = stubFetch((url, init) => {
+    calls.push({ url, init })
+    if (url.endsWith('/api/v1/public/captcha/challenge')) {
+      return json({ code: 0, data: { token: 't1', challenge: { c: 1, s: 4, d: 1 } } })
+    }
+    if (url.endsWith('/api/v1/public/captcha/redeem')) return json({ code: 0, data: { token: 'captcha-1' } })
+    if (url.endsWith('/api/v1/users/password-login')) {
+      return new Response(JSON.stringify({ code: 0, data: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'set-cookie': 'monkeycode_ai_session=sess-1; Path=/; HttpOnly' },
+      })
+    }
+    if (url.endsWith('/api/v1/users/api-keys')) {
+      return json({ code: 0, data: { api_key: 'oma_key', signing_secret: 's'.repeat(48) } })
+    }
+    if (url.endsWith('/api/v1/users/status')) {
+      return json({ code: 0, data: { user: { id: 'u1', nickname: '尼可' } } })
+    }
+    return json({ code: 404 }, 404)
+  })
+  try {
+    const { passwordLoginForSite } = await import('../src/hub/monkeycode.mjs')
+    const cred = await passwordLoginForSite(site, 'me@example.com', 'pw-1')
+    const login = calls.find((c) => c.url.endsWith('/api/v1/users/password-login'))
+    assert.equal(login.init.method, 'POST')
+    assert.deepEqual(JSON.parse(login.init.body), { email: 'me@example.com', password: 'pw-1', captcha_token: 'captcha-1' })
+    assert.equal(login.init.headers.cookie, undefined)
+    assert.equal(cred.access_token, 'oma_key')
+    assert.equal(cred.signing_secret, 's'.repeat(48))
+    assert.equal(cred.session_cookie, 'monkeycode_ai_session=sess-1')
+    assert.equal(cred.nickname, '尼可')
+    const keys = calls.find((c) => c.url.endsWith('/api/v1/users/api-keys'))
+    assert.equal(keys.init.headers.cookie, 'monkeycode_ai_session=sess-1')
+  } finally {
+    stub.restore()
+  }
+})
+
+test('monkeycode：登录页给出账号密码入口，没 Chromium 就不显示浏览器登录', async () => {
+  const { monkeycodeChannel } = await import('../src/hub/monkeycode.mjs')
+  assert.equal(monkeycodeChannel.loginMethods[0].label.includes('账号密码'), true)
+  const started = await monkeycodeChannel.beginLogin(async () => {})
+  const html = await (await fetch(started.url)).text()
+  assert.equal(html.includes('id="acct"'), true)
+  assert.equal(html.includes('方式二：浏览器登录'), false)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+})
