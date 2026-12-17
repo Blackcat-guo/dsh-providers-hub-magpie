@@ -145,17 +145,36 @@ test('extractLoginCreds 兼容 eyJ 令牌与常见组织码键', () => {
   assert.equal(b.org, null)
 })
 
-test('fetchOrgs 解析 magic_organization_code', async () => {
+test('fetchOrgs 先拿 login_code，再用 login-data 换组织码', async () => {
   resetCookies()
   const stub = stubFetch(async (url) => {
-    if (url.endsWith('/api/v1/auth/status?login_code=')) {
-      return Response.json({ code: 1000, data: [{ magic_organization_code: 'org123' }] })
+    if (url.endsWith('/api/v1/auth/environment')) {
+      return Response.json({ code: 1000, data: { login_code: 'LC123' } })
+    }
+    if (url.includes('/api/v1/aggregation/login-data')) {
+      assert.ok(url.includes('teamshare_login_code=LC123'), '要带上 login_code')
+      return Response.json({ code: 1000, data: { organization_code: 'org123', auth_status: null } })
     }
     return Response.json({ code: 3103, message: 'authorization 不合法' })
   })
   try {
-    const orgs = await fetchOrgs(site, 'tok')
+    const orgs = await fetchOrgs(site, 'A'.repeat(438))
     assert.deepEqual(orgs, ['org123'])
+  } finally { stub.restore() }
+})
+
+test('fetchOrgs 也能从 auth/status 的数组里取组织码', async () => {
+  resetCookies()
+  const stub = stubFetch(async (url) => {
+    if (url.endsWith('/api/v1/auth/environment')) return Response.json({ code: 1000, data: { login_code: 'LC9' } })
+    if (url.includes('/api/v1/auth/status')) {
+      return Response.json({ code: 1000, data: [{ magic_organization_code: 'orgXYZ', organization_name: 'x' }] })
+    }
+    return Response.json({ code: 1000, data: null })
+  })
+  try {
+    const orgs = await fetchOrgs(site, 'tok9')
+    assert.deepEqual(orgs, ['orgXYZ'])
   } finally { stub.restore() }
 })
 

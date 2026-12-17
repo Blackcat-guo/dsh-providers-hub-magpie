@@ -236,38 +236,105 @@ function parseOrgs(list) {
   return out
 }
 
+/** 每个探针的结果（给报错信息用，别让用户只看到「拿不到组织码」）。 */
+let lastOrgProbeReport = []
 let lastOrgProbeCodes = []
 
-/** 这个账号属于哪些组织（三个端点 × 两种 authorization 写法，先成的算）。 */
+function looksOrgCode(v) {
+  return typeof v === 'string' && /^[a-z0-9]{6,32}$/i.test(v)
+}
+
+/** 从任意形状里捞出组织码（数组 / items / auth_status / magicOrganizationMap 都认）。 */
+function pickOrgCodes(node, out = [], depth = 0) {
+  if (!node || depth > 4) return out
+  if (Array.isArray(node)) {
+    for (const item of node) pickOrgCodes(item, out, depth + 1)
+    return out
+  }
+  if (typeof node !== 'object') return out
+  for (const key of Object.keys(node)) {
+    const v = node[key]
+    const isOrgKey = /organization_?code$/i.test(key)
+    if (isOrgKey && looksOrgCode(v) && !out.includes(v)) out.push(v)
+    else if (v && typeof v === 'object') pickOrgCodes(v, out, depth + 1)
+  }
+  return out
+}
+
+async function probeGet(url, auth, site) {
+  try {
+    const res = await fetch(url, {
+      headers: { authorization: auth, 'user-agent': UA, origin: site?.web ?? '', accept: 'application/json' },
+      signal: AbortSignal.timeout(30_000),
+    })
+    const text = await res.text().catch(() => '')
+    let json = null
+    try { json = JSON.parse(text) } catch { /* 非 JSON */ }
+    return { status: res.status, json, text }
+  } catch (e) {
+    return { status: 0, json: null, text: String(e?.message ?? e).slice(0, 60) }
+  }
+}
+
+/**
+ * 这个账号属于哪些组织。
+ *
+ * ⚠️ 关键次序（2026-12 实测前端 identity 模块）：
+ *   短信登录只给 access_token，**登录响应里没有组织码**。
+ *   正确路径是先拿 login_code，再去 login-data 换组织：
+ *     ① GET /api/v1/auth/environment      → data.login_code（teamshare 登录码）
+ *     ② GET /api/v1/aggregation/login-data?teamshare_login_code=<login_code>
+ *        → data.organization_code / data.auth_status
+ *     ③ GET /api/v1/auth/status?login_code=<login_code> → 组织数组
+ *     ④ GET /api/v1/contact/accounts/me/organizations  → 组织数组
+ *   每条都用「裸 token」和「Bearer token」各试一次（438 字符的 access_token 裸放）。
+ *   login_code 为空时 login-data 会回 code 1000 + 全 null —— 这不是「没组织」，别当结论。
+ */
 export async function fetchOrgs(site, jwt) {
   lastOrgProbeCodes = []
-  const probes = [
-    { tag: 'login-data/Bearer', url: `${site.host}/api/v1/aggregation/login-data?teamshare_login_code=`, auth: `Bearer ${jwt}`, pick: (j) => j?.data?.auth_status ?? j?.auth_status },
-    { tag: 'login-data/裸', url: `${site.host}/api/v1/aggregation/login-data?teamshare_login_code=`, auth: jwt, pick: (j) => j?.data?.auth_status ?? j?.auth_status },
-    { tag: 'auth-status/Bearer', url: `${site.host}/api/v1/auth/status?login_code=`, auth: `Bearer ${jwt}`, pick: (j) => j?.data ?? j },
-    { tag: 'auth-status/裸', url: `${site.host}/api/v1/auth/status?login_code=`, auth: jwt, pick: (j) => j?.data ?? j },
-    { tag: 'me-organizations/Bearer', url: `${site.host}/api/v1/contact/accounts/me/organizations`, auth: `Bearer ${jwt}`, pick: (j) => j?.data?.items ?? j?.items },
-    { tag: 'me-organizations/裸', url: `${site.host}/api/v1/contact/accounts/me/organizations`, auth: jwt, pick: (j) => j?.data?.items ?? j?.items },
+  lastOrgProbeReport = []
+  const auths = [
+    { tag: '裸', value: jwt },
+    { tag: 'Bearer', value: `Bearer ${jwt}` },
   ]
-  for (const p of probes) {
-    let res
-    try {
-      res = await fetch(p.url, {
-        headers: { authorization: p.auth, 'user-agent': UA, origin: site.web, accept: 'application/json' },
-        signal: AbortSignal.timeout(30_000),
-      })
-    } catch { continue }
-    const text = await res.text().catch(() => '')
-    if (!res.ok) continue
-    let j = null
-    try { j = JSON.parse(text) } catch { continue }
-    if (j?.code !== 1000) { lastOrgProbeCodes.push(j?.code); continue }
-    const list = p.pick(j)
-    if (!Array.isArray(list) || !list.length) continue
-    const orgs = parseOrgs(list)
-    if (orgs.length) return orgs
+  const magic = site.host
+
+  // ① 登录码
+  let loginCode = ''
+  for (const a of auths) {
+    const r = await probeGet(`${magic}/api/v1/auth/environment`, a.value, site)
+    const code = r.json?.data?.login_code ?? r.json?.login_code
+    lastOrgProbeReport.push(`env(${a.tag}):${r.status}/${r.json?.code ?? '-'}/${code ? 'lc✓' : 'lc✗'}`)
+    if (typeof code === 'string' && code) { loginCode = code; break }
+  }
+
+  const endpoints = [
+    { tag: 'login-data', url: `${magic}/api/v1/aggregation/login-data?teamshare_login_code=${encodeURIComponent(loginCode)}` },
+    { tag: 'auth-status', url: `${magic}/api/v1/auth/status?login_code=${encodeURIComponent(loginCode)}` },
+    { tag: 'me-organizations', url: `${magic}/api/v1/contact/accounts/me/organizations` },
+    { tag: 'contact-me', url: `${magic}/api/v1/contact/users/me` },
+  ]
+
+  for (const a of auths) {
+    for (const ep of endpoints) {
+      const r = await probeGet(ep.url, a.value, site)
+      const code = r.json?.code
+      lastOrgProbeReport.push(`${ep.tag}(${a.tag}):${r.status}/${code ?? '-'}`)
+      if (r.status !== 200 || !r.json) continue
+      if (typeof code === 'number' && code !== 1000 && code !== 0) {
+        lastOrgProbeCodes.push(code)
+        continue
+      }
+      const direct = pickOrgCodes(r.json?.data ?? r.json)
+      if (direct.length) return direct
+    }
   }
   return []
+}
+
+/** 探针报告（给错误信息用）。 */
+export function orgProbeReport() {
+  return lastOrgProbeReport.join(' ')
 }
 
 /** 新号在 Magic 侧还没建组织（auth/status 回 3102）时建第一个。 */
@@ -325,7 +392,10 @@ export async function completeSmsLogin(site, { mobile, stateCode = '+86', code, 
     }
   }
   if (!orgs.length) {
-    throw new Error(`登录成功但拿不到组织码。登录响应结构：${describeShape(json)}`)
+    throw new Error(
+      `登录成功但拿不到组织码（令牌长度 ${String(jwt).length}）。探针：${orgProbeReport() || '无'}。` +
+        ` 登录响应结构：${describeShape(json)}`,
+    )
   }
   if (typeof verify === 'function') {
     let lastErr
