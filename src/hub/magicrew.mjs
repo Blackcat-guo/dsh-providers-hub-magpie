@@ -75,10 +75,24 @@ class MagicrewError extends Error {
   }
 }
 
+/**
+ * 两种 authorization 写法：网页 JWT（eyJ…）用 `Bearer`；短信登录换来的
+ * access_token（438 字符，前端直接 `e.set('authorization', token)`）必须裸放。
+ * 混用就是 HTTP 403。
+ */
+function authVariants(token) {
+  const t = String(token ?? '')
+  if (!t) return [{ authorization: '' }]
+  const raw = { authorization: t }
+  const bearer = { authorization: `Bearer ${t}` }
+  return t.startsWith('eyJ') ? [bearer, raw] : [raw, bearer]
+}
+
 /** 业务请求头：JWT + organization-code（网关会看 Origin，缺了偶发 403）。 */
-function headersFor(site, token, org) {
+function headersFor(site, token, org, style = 0) {
+  const variants = authVariants(token)
   const h = {
-    authorization: `Bearer ${token}`,
+    ...(variants[style] ?? variants[0]),
     'content-type': 'application/json',
     'user-agent': UA,
     accept: 'application/json',
@@ -86,6 +100,21 @@ function headersFor(site, token, org) {
   }
   if (org) h['organization-code'] = org
   return h
+}
+
+/** 401/403 时换另一种 authorization 写法重试一次（组织码对了也可能卡在写法上）。 */
+async function withAuthRetry(site, token, org, call) {
+  const count = authVariants(token).length
+  let lastErr
+  for (let style = 0; style < count; style++) {
+    try {
+      return await call(headersFor(site, token, org, style))
+    } catch (e) {
+      lastErr = e
+      if (e?.status !== 401 && e?.status !== 403) throw e
+    }
+  }
+  throw lastErr
 }
 
 /** 统一读包：HTTP 非 2xx 或业务 code != 1000 都抛错。 */
@@ -208,11 +237,13 @@ export async function resolveNickname(site, credential, signal) {
 
 async function issueGatewayKey(site, credential) {
   const { token, organizationCode } = credential
-  const body = await jsonRequest(`${site.host}/api/v1/model-gateway/tokens`, {
-    method: 'POST',
-    headers: headersFor(site, token, organizationCode),
-    body: '{}',
-  })
+  const body = await withAuthRetry(site, token, organizationCode, (headers) =>
+    jsonRequest(`${site.host}/api/v1/model-gateway/tokens`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    }),
+  )
   const d = body?.data ?? {}
   if (!d.api_key) throw new MagicrewError('签发密钥失败：没有 api_key')
   return {
@@ -246,9 +277,9 @@ async function refreshGatewayKey(site, credential) {
 
 async function fetchPoints(site, credential) {
   const { token, organizationCode } = credential
-  const body = await jsonRequest(`${site.host}/api/v1/quota/points/total`, {
-    headers: headersFor(site, token, organizationCode),
-  })
+  const body = await withAuthRetry(site, token, organizationCode, (headers) =>
+    jsonRequest(`${site.host}/api/v1/quota/points/total`, { headers }),
+  )
   const d = body?.data ?? {}
   return {
     total: Number(d.total_points ?? 0),
@@ -1223,6 +1254,7 @@ $('go-jwt').addEventListener('click', async () => {
     checkin,
     // 供测试用
     _login: login,
+    _headersFor: headersFor,
     _issueGatewayKey: issueGatewayKey,
     _refreshGatewayKey: refreshGatewayKey,
     _fetchPoints: fetchPoints,

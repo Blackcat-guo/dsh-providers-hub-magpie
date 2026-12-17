@@ -11,6 +11,7 @@ import {
   fetchOrgs,
   resetCookies,
 } from '../src/hub/magicrew-code-login.mjs'
+import { magicrewChannel } from '../src/hub/magicrew.mjs'
 
 const site = { id: 'magicrew', web: 'https://www.letsmagic.cn', host: 'https://i-magic-service.letsmagic.cn' }
 
@@ -155,5 +156,30 @@ test('fetchOrgs 解析 magic_organization_code', async () => {
   try {
     const orgs = await fetchOrgs(site, 'tok')
     assert.deepEqual(orgs, ['org123'])
+  } finally { stub.restore() }
+})
+
+test('authorization 写法：access_token 裸放，网页 JWT 用 Bearer', () => {
+  const acc = magicrewChannel._headersFor(site, 'A'.repeat(438), 'org1')
+  assert.equal(acc.authorization, 'A'.repeat(438))
+  assert.equal(acc['organization-code'], 'org1')
+  const jwt = magicrewChannel._headersFor(site, 'eyJhbGciOi', 'org1')
+  assert.equal(jwt.authorization, 'Bearer eyJhbGciOi')
+})
+
+test('签发密钥遇 403 换写法重试：Bearer 拒 → 裸 token 通', async () => {
+  const stub = stubFetch(async (url, init) => {
+    if (url.endsWith('/api/v1/model-gateway/tokens')) {
+      if (init.headers.authorization.startsWith('Bearer ')) {
+        return new Response('', { status: 403 })
+      }
+      return Response.json({ code: 1000, data: { api_key: 'sk-x', refresh_token: 'r', api_key_expires_at: '2026-12-19 00:00:00', refresh_token_expires_at: '2027-01-01 00:00:00' } })
+    }
+    return Response.json({ code: 3103 })
+  })
+  try {
+    const gw = await magicrewChannel._issueGatewayKey(site, { token: 'A'.repeat(438), organizationCode: 'org1' })
+    assert.equal(gw.apiKey, 'sk-x')
+    assert.equal(stub.calls.filter((c) => c.url.endsWith('/model-gateway/tokens')).length, 1)
   } finally { stub.restore() }
 })

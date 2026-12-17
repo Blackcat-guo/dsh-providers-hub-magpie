@@ -334,7 +334,7 @@ export async function completeSmsLogin(site, { mobile, stateCode = '+86', code, 
         if (await verify(candidate, jwt)) return { jwt, org: candidate, orgs }
       } catch (e) { lastErr = e }
     }
-    throw lastErr ?? new Error('登录成功但组织码校验不通过')
+    throw new Error(`登录成功但组织码校验失败（试了 ${orgs.length} 个组织，最后一个错：${lastErr?.message ?? '未知'}）`)
   }
   return { jwt, org: orgs[0], orgs }
 }
