@@ -3,14 +3,16 @@ import assert from "node:assert/strict"
 import * as entry from "../index.mjs"
 
 const plugins = Object.entries(entry).filter(([, v]) => typeof v === "function")
-const ids = ["dsh-modelscope", "dsh-modelscope-intl", "dsh-qiniu", "dsh-baizhi"]
+const ids = ["dsh-modelscope", "dsh-modelscope-intl", "dsh-qiniu", "dsh-baizhi", "dsh-gemini", "dsh-today"]
 
-test("每个函数导出都是一个插件，且只有四个", () => {
+test("每个函数导出都是一个插件，且只有六个", () => {
   assert.deepEqual(plugins.map(([name]) => name).sort(), [
     "DshBaizhiPlugin",
+    "DshGeminiPlugin",
     "DshModelscopeIntlPlugin",
     "DshModelscopePlugin",
     "DshQiniuPlugin",
+    "DshTodayPlugin",
   ])
 })
 
@@ -19,6 +21,12 @@ for (const [name, make] of plugins) {
     const plugin = await make({ magpie: true })
     assert.equal(typeof plugin.config, "function")
     assert.equal(typeof plugin.auth.loader, "function")
+    if (["dsh-gemini", "dsh-today"].includes(plugin.auth.provider)) {
+      // 浏览器登录渠道：没登录时 loader 仍可返回，真正发请求时才报「还没登录」。
+      const out = await plugin.auth.loader(async () => undefined)
+      assert.equal(typeof out, "object")
+      return
+    }
     await assert.rejects(() => plugin.auth.loader(async () => undefined), /API Key/)
   })
 
@@ -34,14 +42,20 @@ for (const [name, make] of plugins) {
   })
 }
 
-test("渠道 id 固定，且每个都有 api 类型的登录入口", async () => {
+test("渠道 id 固定，Key 渠道是 api 入口，浏览器登录渠道是 oauth 入口", async () => {
   const seen = []
   for (const [, make] of plugins) {
     const plugin = await make({ magpie: true })
     seen.push(plugin.auth.provider)
     const methods = plugin.auth.methods
-    assert.equal(methods.length, 1)
-    assert.equal(methods[0].type, "api")
+    assert.ok(methods.length >= 1)
+    const keyOnly = ["dsh-modelscope", "dsh-modelscope-intl", "dsh-qiniu", "dsh-baizhi"]
+    if (keyOnly.includes(plugin.auth.provider)) {
+      assert.equal(methods.length, 1)
+      assert.equal(methods[0].type, "api")
+    } else {
+      assert.equal(methods[0].type, "oauth")
+    }
     assert.ok(methods[0].label)
   }
   assert.deepEqual(seen.slice().sort(), ids.slice().sort())
