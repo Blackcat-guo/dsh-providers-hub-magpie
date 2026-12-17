@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { marvisChannel } from '../src/hub/marvis.mjs'
 import { autoclawCnChannel, sendAutoclawSms, loginAutoclawSms, AUTOCLAW_SITES as SITES } from '../src/hub/autoclaw.mjs'
 import { fetchOrgs } from '../src/hub/magicrew-code-login.mjs'
@@ -12,6 +13,18 @@ function stubFetch(handler) {
     return handler(String(url), init)
   }
   return { calls, restore: () => { globalThis.fetch = orig } }
+}
+
+/** 每次新建连接的本地请求（undici 的 keep-alive 池会把旧连接接到上一轮的旧 server 上）。 */
+function localGet(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers: { connection: 'close', ...headers } }, (res) => {
+      let text = ''
+      res.on('data', (chunk) => { text += chunk })
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }))
+    })
+    req.on('error', reject)
+  })
 }
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } })
@@ -138,12 +151,63 @@ test('monkeycode：账号密码登录走「解验证题 → 官网登录 → 换
   }
 })
 
-test('monkeycode：登录页给出账号密码入口，没 Chromium 就不显示浏览器登录', async () => {
+test('monkeycode：手机 Firefox 走「浏览器登录 + 回填书签」——书签自带 handshake，不烧 token', async () => {
   const { monkeycodeChannel } = await import('../src/hub/monkeycode.mjs')
-  assert.equal(monkeycodeChannel.loginMethods[0].label.includes('账号密码'), true)
+  assert.equal(monkeycodeChannel.loginMethods[0].label.includes('浏览器登录'), true)
   const started = await monkeycodeChannel.beginLogin(async () => {})
-  const html = await (await fetch(started.url)).text()
-  assert.equal(html.includes('id="acct"'), true)
-  assert.equal(html.includes('方式二：浏览器登录'), false)
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  const u = new URL(started.url)
+  const html = (await localGet(started.url)).text
+
+  // 方式一就是浏览器登录；手机上没有 Chromium 也给这一节（靠书签回填）
+  assert.equal(html.includes('方式一：浏览器登录'), true)
+  assert.equal(html.includes('回填 Magpie'), true)
+  assert.equal(html.includes('id="acct"'), true) // 账号密码退成方式二
+
+  const raw = html.match(/<textarea id="bm-code" readonly>([\s\S]*?)<\/textarea>/)[1]
+  const bookmarklet = raw.replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"').replaceAll('&amp;', '&')
+  assert.equal(bookmarklet.startsWith('javascript:'), true)
+  assert.equal(bookmarklet.includes(`'${u.origin}'`), true)
+  assert.equal(bookmarklet.includes("+'/handshake'"), true)
+  assert.equal(bookmarklet.includes('token=') && bookmarklet.includes('token'+'='), true)
+  // 书签脚本里不许有本次会话 token（否则存下来的书签下次就失效）
+  assert.equal(bookmarklet.includes(u.searchParams.get('token')), false)
+
+  // /handshake 只对官网 Origin 开放
+  const ok = await localGet(`${u.origin}/handshake`, { origin: 'https://monkeycode-ai.com' })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.headers['access-control-allow-origin'], 'https://monkeycode-ai.com')
+  assert.equal(JSON.parse(ok.text).token, u.searchParams.get('token'))
+  const evil = await localGet(`${u.origin}/handshake`, { origin: 'https://evil.example' })
+  assert.equal(evil.status, 403)
+
+  // 书签回填 → /done 带着 Key 落地 → 登录结果 resolve
+  const done = new URL(`${u.origin}/done`)
+  done.searchParams.set('token', u.searchParams.get('token'))
+  done.searchParams.set('api_key', 'oma_bookmark')
+  done.searchParams.set('signing_secret', 's'.repeat(48))
+  const landed = await localGet(done)
+  assert.equal(landed.status, 200)
+  assert.equal(landed.text.includes('回填成功'), true)
+  const credential = await started.result
+  assert.equal(credential.access_token, 'oma_bookmark')
+  assert.equal(credential.signing_secret, 's'.repeat(48))
+})
+
+test('monkeycode：/done 没有 token 就拒绝（书签回填不能被别的网页冒充）', async () => {
+  const { monkeycodeChannel } = await import('../src/hub/monkeycode.mjs')
+  const started = await monkeycodeChannel.beginLogin(async () => {})
+  const u = new URL(started.url)
+  const done = new URL(`${u.origin}/done`)
+  done.searchParams.set('api_key', 'oma_x')
+  done.searchParams.set('signing_secret', 's'.repeat(48))
+  const r = await localGet(done)
+  assert.equal(r.status, 403)
+  // 收拾现场：用真 token 收尾，避免固定端口一直占着
+  const finish = new URL(`${u.origin}/done`)
+  finish.searchParams.set('token', u.searchParams.get('token'))
+  finish.searchParams.set('api_key', 'oma_x')
+  finish.searchParams.set('signing_secret', 's'.repeat(48))
+  await localGet(finish)
+  await started.result
 })

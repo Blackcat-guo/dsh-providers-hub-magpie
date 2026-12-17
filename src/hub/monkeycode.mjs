@@ -69,6 +69,12 @@ const SITES = {
     anthropicVersion: ANTHROPIC_VERSION,
     /** 平台请求超时（product.catalogTimeoutMs）。 */
     timeoutMs: 10_000,
+    /**
+     * 手机 Firefox「回填书签」的目标端口：**必须固定**，否则每次登录换端口、
+     * 存好的书签就失效。国内站 4599、国际站 4600；被占用时回退随机端口
+     * （页面会提示书签要重新复制一次）。
+     */
+    bookmarkPort: 4599,
   },
   intl: {
     id: 'monkeycode-intl',
@@ -82,6 +88,7 @@ const SITES = {
     // ⚠️ 国际站契约同构但上游未真机验证（他们只有国内账号）——若 404/字段不同，
     //   改这一个常量即可，不动逻辑。
     timeoutMs: 10_000,
+    bookmarkPort: 4600,
   },
 }
 
@@ -882,7 +889,42 @@ async function readSessionCookieViaCdp(port, site) {
  * 本地页 HTML：账号密码登录（手机可用）+ 浏览器登录（桌面 Chromium）+ 手动粘贴。
  * `hasChromium=false`（手机）时不显示浏览器登录那一节。
  */
-function renderLoginPage(site, { hasChromium } = { hasChromium: true }) {
+const escapeHtml = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+
+/**
+ * 手机 Firefox 的「回填书签」：在**官网页面**里跑（同源、带 HttpOnly 会话），
+ * 调换 Key 接口拿到 api_key / signing_secret，再把它们交给本机登录服务器。
+ * ⚠️ 会话 cookie 是 HttpOnly，网页脚本读不到；但同源 fetch 会自动带上它，
+ *   所以书签里不需要（也拿不到）cookie 本体。
+ */
+function buildBookmarklet(site, port) {
+  const base = `http://127.0.0.1:${port}`
+  // 书签里**不放 token**：每次点书签时先向本机要当前登录会话的 token
+  // （/handshake 只对官网 Origin 开放，别的网页读不到）。
+  return 'javascript:(async()=>{try{'
+    + `const H='${base}';`
+    + "const h=await fetch(H+'/handshake').then(x=>x.json());"
+    + "if(!h.token){throw new Error('Magpie 登录页没开着，先在 magpie 里点登录')}"
+    + `const r=await fetch('${site.apiKeysPath}',{method:'POST',credentials:'include',headers:{'content-type':'application/json'},body:'{}'});`
+    + 'const j=await r.json();'
+    + 'const d=(j&&j.data)||{};'
+    + "if(!d.api_key||!d.signing_secret){alert('没拿到 Key（可能还没登录官网）：'+JSON.stringify(j).slice(0,200));return}"
+    + "location.href=H+'/done?token='+encodeURIComponent(h.token)"
+    + "+'&api_key='+encodeURIComponent(d.api_key)+'&signing_secret='+encodeURIComponent(d.signing_secret)"
+    + "}catch(e){alert('回填失败：'+e.message)}})()"
+}
+
+/** /done 落地页：书签回填后的收尾提示（自动关不掉也能看懂）。 */
+function renderResultPage(ok, message) {
+  const title = ok ? '回填成功' : '回填失败'
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;max-width:420px;margin:48px auto;padding:24px}
+h2{margin:0 0 12px;color:${ok ? '#4ade80' : '#f87171'}}p{font-size:14px;line-height:1.7;color:#cbd5e1}</style></head>
+<body><h2>${ok ? '✅' : '⚠️'} ${title}</h2><p>${escapeHtml(message)}</p></body></html>`
+}
+
+function renderLoginPage(site, { hasChromium, bookmarklet, bookmarkPortStable } = { hasChromium: true, bookmarklet: '', bookmarkPortStable: true }) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 ${site.displayName}</title>
@@ -898,20 +940,45 @@ button{margin-top:14px;width:100%;padding:11px;border:0;border-radius:6px;backgr
 button:disabled{background:#444;cursor:not-allowed}
 #status{margin-top:10px;font-size:13px;min-height:20px;color:#9ca3af}
 #msg{margin-top:10px;font-size:13px;min-height:20px;color:#9ca3af}
-details{margin-top:8px;font-size:12px;color:#666}
+details{margin-top:8px;font-size:12px;color:#8b8b8b}
+textarea{width:100%;height:74px;box-sizing:border-box;margin-top:8px;padding:8px;border:1px solid #333;
+         border-radius:6px;background:#0d0d0d;color:#9ca3af;font:12px/1.5 ui-monospace,monospace;word-break:break-all}
+a.btn{display:block;margin-top:8px;padding:11px;border-radius:6px;background:#3b82f6;color:#fff;
+      font-size:15px;text-align:center;text-decoration:none}
+button.secondary{background:#2b2b2b;border:1px solid #444;color:#ddd}
+ol{padding-left:20px;line-height:1.7}
 </style></head><body>
 <h2>登录 ${site.displayName}</h2>
-<p style="font-size:13px;color:#9ca3af">推荐账号密码登录（插件替你调官网接口，自动换取网关 Key）；桌面有 Chromium 时可走浏览器登录；也可手动粘贴凭据。</p>
+<p style="font-size:13px;color:#9ca3af">推荐「浏览器登录」：电脑上自动弹窗登录；手机 Firefox 用一次性「回填书签」把 Key 交给插件。也可改用账号密码或手动粘贴。</p>
 
-<h3>方式一：账号密码登录（手机可用，自动换 Key）</h3>
-<div style="font-size:12px;color:#9ca3af">用 MonkeyCode 官网的账号（邮箱）+ 密码。插件本地解验证题、直连官网登录接口，拿到会话后立刻换取网关 Key —— 不需要 Chrome，手机 Firefox 也能用。</div>
+<h3>方式一：浏览器登录</h3>
+${hasChromium ? `<div style="font-size:12px;color:#9ca3af">已找到桌面 Chromium：会自动弹出独立窗口，请在里面完成官网登录，本页自动继续。</div>
+<div id="status">正在拉起浏览器窗口（独立临时 profile）……</div>` : `<div style="font-size:12px;color:#9ca3af">手机 Firefox 也能用：会话 cookie 是 HttpOnly（网页脚本读不到），
+所以用一次「回填书签」把 Key 交给本插件 —— 之后每次登录只要在官网页面点一次书签。</div>
+<ol style="font-size:12px;color:#cbd5e1">
+  <li>在 Firefox 里登录官网。
+    <a class="btn" href="${site.platformBaseUrl}/login" target="_blank" rel="noreferrer">打开官网登录页</a>
+  </li>
+  <li style="margin-top:12px">复制「回填书签」代码（只需设置一次，以后每次登录都能用）。
+    ${bookmarkPortStable ? '' : '<div style="color:#fbbf24;margin:6px 0">⚠️ 固定端口被别的程序占用，本次端口是随机的 —— 请用这次的代码覆盖旧书签。</div>'}
+    <textarea id="bm-code" readonly>${escapeHtml(bookmarklet)}</textarea>
+    <button id="copy-bm" class="secondary">复制书签代码</button>
+    <details><summary>怎么存成 Firefox 书签？</summary>
+      Firefox 任意页面 → 菜单（⋮）→「添加书签」随便存 → 打开书签列表 → 长按它 →「编辑」→
+      名称填「回填 Magpie」、网址清空后粘贴刚复制的代码 → 保存。<br>
+      ⚠️ 别直接粘进地址栏 —— Firefox 会把 <code>javascript:</code> 前缀去掉。
+    </details>
+  </li>
+  <li style="margin-top:12px">回到<strong>已登录</strong>的官网页面，地址栏输入「回填」，点这个书签 —— Key 自动送回本页。</li>
+</ol>
+<div id="status">等待你在 Firefox 里点「回填 Magpie」书签…</div>`}
+
+<h3>方式二：账号密码登录（也可用）</h3>
+<div style="font-size:12px;color:#9ca3af">不想设书签就走这条：插件本地解验证题、直连官网登录接口，拿到会话后立刻换网关 Key。</div>
 <label>账号（邮箱）</label><input id="acct" inputmode="email" autocomplete="username" placeholder="you@example.com">
 <label>密码</label><input id="pwd" type="password" autocomplete="current-password">
 <button id="pwd-go">登录并自动换取 Key</button>
 <div id="pwdmsg"></div>
-
-${hasChromium ? `<h3>方式二：浏览器登录（桌面 Chromium）</h3>
-<div id="status">正在拉起浏览器窗口（独立临时 profile）……<br>请在弹出的浏览器里完成官方页面登录，本页会自动继续。</div>` : ''}
 
 <h3>方式三：手动粘贴</h3>
 <label>API Key（oma_…）</label><input id="key">
@@ -925,7 +992,19 @@ const msg = (t) => { document.getElementById('msg').textContent = t };
 const token = new URLSearchParams(location.search).get('token') || '';
 const authHeaders = { authorization: 'Bearer ' + token };
 
-// 方式一：账号密码登录（服务端解 Cap 验证 → 官网登录 → 换 Key）
+// 方式一（手机）：复制「回填书签」代码
+const copyBtn = document.getElementById('copy-bm');
+if (copyBtn) copyBtn.onclick = async () => {
+  const code = document.getElementById('bm-code').value;
+  try { await navigator.clipboard.writeText(code); copyBtn.textContent = '已复制，去 Firefox 存书签'; }
+  catch {
+    const ta = document.getElementById('bm-code');
+    ta.focus(); ta.select();
+    copyBtn.textContent = '已选中，长按复制';
+  }
+};
+
+// 方式二：账号密码登录（服务端解 Cap 验证 → 官网登录 → 换 Key）
 document.getElementById('pwd-go').onclick = async () => {
   const pwdMsg = document.getElementById('pwdmsg');
   const acct = document.getElementById('acct').value.trim();
@@ -959,17 +1038,22 @@ document.getElementById('go').onclick = async () => {
 (async () => {
   const el = document.getElementById('status');
   if (!el) return;
+  let last = '';
   while (true) {
     try {
       const r = await fetch('/login/status', { headers: authHeaders });
       const j = await r.json();
+      last = j.phase;
       if (j.phase === 'waiting-cookie') el.textContent = '浏览器已打开 —— 请在官方页面完成登录（等待会话…）';
+      else if (j.phase === 'waiting-bookmark') el.textContent = '等待你在 Firefox 里点「回填 Magpie」书签…';
       else if (j.phase === 'exchanging') el.textContent = '已读到会话，正在换取网关 Key…';
       else if (j.phase === 'done') { el.textContent = '登录成功，可以关闭此页面'; return }
       else if (j.phase === 'error') { el.textContent = '浏览器登录失败：' + (j.message || ''); return }
     } catch (e) {
       // 服务端已关闭（settle/超时）—— 页面如实提示，不再显示残留的「等待会话」
-      document.getElementById('status').textContent = '登录会话已结束：请回到 magpie 重新发起登录';
+      el.textContent = last === 'done'
+        ? '登录成功，可以关闭此页面'
+        : (last === 'exchanging' ? '已回填，正在收尾 —— 回到 magpie 看结果' : '登录会话已结束：请回到 magpie 重新发起登录');
       return;
     }
     await new Promise((r) => setTimeout(r, 2000));
@@ -1012,8 +1096,8 @@ async function beginLoginFor(site, openBrowser) {
   // 本机有没有桌面 Chromium（决定页面是否给「浏览器登录」那一节）
   const hasChromium = Boolean(findBrowser())
 
-  // 浏览器登录状态机
-  let phase = hasChromium ? 'starting' : 'no-browser' // starting → waiting-cookie → exchanging → done | error | no-browser
+  // 浏览器登录状态机（手机 Firefox 走「书签回填」，所以没 Chromium 也是 waiting 而不是失败）
+  let phase = hasChromium ? 'starting' : 'waiting-bookmark' // starting|waiting-cookie|waiting-bookmark → exchanging → done | error
   let phaseMessage = ''
   let browserSession
   let browserLoopStopped = false
@@ -1044,12 +1128,56 @@ async function beginLoginFor(site, openBrowser) {
           return
         }
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        res.end(renderLoginPage(site, { hasChromium }))
+        res.end(renderLoginPage(site, { hasChromium, bookmarklet: buildBookmarklet(site, port), bookmarkPortStable: port === site.bookmarkPort }))
+        return
+      }
+      if (pathname === '/handshake') {
+        // 手机 Firefox 书签先来这里拿「当前登录会话 token」。
+        // ⚠️ 只认官网 Origin（别的网页拿不到 token，等于保住 CSRF 防护）。
+        const origin = String(req.headers.origin ?? '')
+        const platformOrigin = new URL(site.platformBaseUrl).origin
+        if (origin !== platformOrigin) {
+          return sendJson(403, { ok: false, message: 'forbidden' })
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': platformOrigin,
+          Vary: 'Origin',
+        })
+        res.end(JSON.stringify({ token: loginToken }))
         return
       }
       if (pathname === '/login/status') {
         if (!hasLoginAuthorization(req, loginToken)) return sendJson(403, { ok: false, message: 'forbidden' })
         return sendJson(200, { phase, ...(phaseMessage !== '' ? { message: phaseMessage } : {}) })
+      }
+      if (pathname === '/done') {
+        // 书签从官网页面跳过来：只认登录 token（URL 里带 Key，仅本机回环）
+        if (!hasLoginToken(url.searchParams.get('token'), loginToken)) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+          res.end('forbidden')
+          return
+        }
+        const key = String(url.searchParams.get('api_key') ?? '').trim()
+        const secret = String(url.searchParams.get('signing_secret') ?? '').trim()
+        const userId = String(url.searchParams.get('user_id') ?? '').trim()
+        const nickname = String(url.searchParams.get('nickname') ?? '').trim()
+        if (key === '' || secret === '') {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(renderResultPage(false, '书签没带回 api_key / signing_secret —— 请确认官网已登录后重试。'))
+          return
+        }
+        phase = 'done'
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(renderResultPage(true, 'Key 已交给 Magpie，登录完成，可以关闭这个页面了。'))
+        settle(true, {
+          access_token: key,
+          signing_secret: secret,
+          ...(userId !== '' ? { user_id: userId } : {}),
+          ...(nickname !== '' ? { nickname } : {}),
+        })
+        return
       }
       if (pathname === '/password-login' && req.method === 'POST') {
         if (!isSameOriginPost(req, port)) return sendJson(403, { ok: false, message: 'cross-origin request refused' })
@@ -1086,27 +1214,33 @@ async function beginLoginFor(site, openBrowser) {
     }
   })
 
-  port = await new Promise((resolve, reject) => {
-    let settled = false
-    server.once('error', (error) => {
-      if (settled) return
-      settled = true
+  /**
+   * 先抢固定端口（手机书签要长期复用同一个端口），抢不到再退回随机端口 ——
+   * 随机端口也能登录，只是页面会提醒「书签要重新复制一次」。
+   */
+  const listenOn = (targetPort) => new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening)
       reject(error)
-    })
-    server.listen(0, '127.0.0.1', () => {
-      settled = true
+    }
+    const onListening = () => {
+      server.off('error', onError)
       server.unref()
       server.on('error', () => {})
       const addr = server.address()
       resolve(typeof addr === 'object' && addr !== null ? addr.port : 0)
-    })
-  }).catch((error) => {
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(targetPort, '127.0.0.1')
+  })
+  port = await listenOn(site.bookmarkPort).catch(() => listenOn(0)).catch((error) => {
     settle(false, new Error(`${site.displayName} 登录端口无法监听（${error.message}）`))
     throw error
   })
 
   // 浏览器登录路（服务端循环；失败不阻塞其它路 —— phase 停在 error 即可）
-  // 本机没有 Chromium（手机）时整条路不起，phase 停 'no-browser'，页面也不显示这一节。
+  // 本机没有 Chromium（手机 Firefox）时不起 CDP 循环，改由「回填书签」→ /done 收口。
   void (async () => {
     if (!hasChromium) return
     try {
@@ -1162,7 +1296,9 @@ async function beginLoginFor(site, openBrowser) {
   return {
     url,
     result,
-    instructions: `已为你打开登录页与官方浏览器窗口：在官方页面完成登录即可自动换取凭据；也可以在登录页手动粘贴 API Key 与签名密钥。`
+    instructions: hasChromium
+      ? `已为你打开登录页与官方浏览器窗口：在官方页面完成登录即可自动换取凭据；也可以在登录页手动粘贴 API Key 与签名密钥。`
+      : `已为你打开登录页：按页面上的「方式一」在 Firefox 里登录官网，然后再点一次「回填 Magpie」书签即可自动换 Key；也可以改用账号密码或手动粘贴。`
       + `\n⚠️ 本渠道的积分靠**每日签到**发放（一次 +100）。magpie 的自动签到开关默认关闭：`
       + `请到 magpie 设置里打开本渠道的自动签到（pluginCheckins），否则额度会一直是 0、调用返回 402。`,
   }
@@ -1180,7 +1316,7 @@ function makeChannel(site) {
     modelHasSlash: true,
     fallbackModels: catalogOf(),
     beginLogin: (openBrowser) => beginLoginFor(site, openBrowser),
-    loginMethods: [{ label: '账号密码登录（手机可用）/ 浏览器登录 / 手动粘贴' }],
+    loginMethods: [{ label: '浏览器登录（手机 Firefox 用回填书签）/ 账号密码 / 手动粘贴' }],
     // ⚠️ 无 refresh 端点（诚实标记）：网关 Key 是长期静态材料
     async refresh() {
       throw new Error('MonkeyCode 无自动续期：网关凭据是长期静态材料，失效后请重新登录')
