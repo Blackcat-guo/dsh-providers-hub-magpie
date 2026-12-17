@@ -281,7 +281,9 @@ async function probeGet(url, auth, site) {
  *
  * ⚠️ 关键次序（2026-12 实测前端 identity 模块）：
  *   短信登录只给 access_token，**登录响应里没有组织码**。
- *   正确路径是先拿 login_code，再去 login-data 换组织：
+ *   前端原式（最优先）：`GET /api/v1/auth/status?login_code=<deployCode>`，
+ *     header `authorization: <access_token>`（裸放）；公开部署 deployCode 为空串。
+ *   其余是兜底探针（login-data / auth/status?login_code=<login_code> / me/organizations）：
  *     ① GET /api/v1/auth/environment      → data.login_code（teamshare 登录码）
  *     ② GET /api/v1/aggregation/login-data?teamshare_login_code=<login_code>
  *        → data.organization_code / data.auth_status
@@ -300,8 +302,19 @@ export async function fetchOrgs(site, jwt) {
     { tag: '无头', value: null },
   ]
 
-  // ① 登录码：先问 auth/environment；问不到就把令牌本身当登录码试（前端
-  //    bindMagicAuthorization 传的 login_code 就是这把 access_token）。
+  // ⓪ 前端原式（identity 模块 `bindMagicAuthorization(deployCode, access_token)`）：
+  //    `GET /api/v1/auth/status?login_code=<deployCode>`，header `authorization: <access_token>`（裸放）。
+  //    公开部署（www.letsmagic.cn）deployCode 是空串 ⇒ login_code 传空。
+  //    ⚠️ 之前几版把 access_token 当 login_code 传（服务端回 3035「登录失败」），
+  //    所以登录成功后永远拿不到组织码 —— 先按前端原式问一次。
+  for (const a of auths.slice(0, 2)) {
+    const r = await probeGet(`${magic}/api/v1/auth/status?login_code=`, a.value, site)
+    noteProbe('auth-status', a.tag, r, 'deploy')
+    const orgs = orgsFromResponse(r)
+    if (orgs.length) return orgs
+  }
+
+  // ① 登录码：先问 auth/environment；问不到就把令牌本身当登录码试。
   let loginCode = ''
   for (const a of auths.slice(0, 2)) {
     const r = await probeGet(`${magic}/api/v1/auth/environment`, a.value, site)

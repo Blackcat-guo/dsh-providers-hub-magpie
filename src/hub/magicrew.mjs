@@ -571,8 +571,24 @@ ${hasChromium ? `<div class="card">
   <button id="go" class="ghost">手机号 + 密码登录</button>
 </div>
 
+<div class="card">
+  <h2>③ 官网登录授权</h2>
+  <div class="hint">点下面按钮 → 打开 ${site.web} → 在官网登录（微信 / 手机号 / 密码都行）。<br>
+  ⚠️ 手机浏览器读不到官网的 localStorage（跨域），官网也没有回跳接口 —— 登录后要把凭据贴回来：<br>
+  电脑/桌面浏览器登录时 F12 → Application → Local Storage 取 <code>MAGIC:user:authorization</code> 与 <code>MAGIC:user:organizationCode</code>。</div>
+  <button id="open-site" class="ghost">去 ${site.web} 登录</button>
+  <button id="try-capture">登录好了，自动获取</button>
+  <div class="hint" id="capHint" style="margin-top:6px"></div>
+  <label>JWT（authorization）</label>
+  <input id="siteJwt" placeholder="eyJ...">
+  <label>组织码 organization-code</label>
+  <input id="siteOrg" placeholder="organization-code">
+  <button id="use-site" class="big">用官网登录的账号授权</button>
+  <div class="err" id="siteErr"></div>
+</div>
+
 <details>
-  <summary>③ 或者直接粘贴 JWT + 组织码</summary>
+  <summary>④ 或者直接粘贴 JWT + 组织码</summary>
   <div class="hint">打开 ${site.web} 并登录，F12 → Network 取 <code>authorization</code>（Bearer 后的 JWT）与 <code>organization-code</code>。</div>
   <label>JWT</label>
   <input id="jwt" placeholder="eyJ...">
@@ -647,6 +663,42 @@ async function sendStep() {
     $('smsCode').focus()
   } catch (e) { smsErr.textContent = e.message; $('smsSend').disabled = false }
 }
+// 官网登录授权：先打开官网；登录完把 localStorage 里的 JWT + 组织码交回去。
+$('open-site').addEventListener('click', () => {
+  window.open(siteUrl, '_blank')
+})
+// 同源（登录页就在官网域下）时直接读 localStorage；跨域读不到就提示手贴。
+function readSiteCreds() {
+  try {
+    const raw = (k) => localStorage.getItem(k) || ''
+    const pick = (k) => {
+      const s = raw(k)
+      if (!s) return ''
+      try { const o = JSON.parse(s); return typeof o === 'object' && o ? String(o.value ?? '') : String(s) } catch { return s }
+    }
+    const jwt = pick('MAGIC:user:authorization')
+    const org = pick('MAGIC:user:organizationCode')
+    return { jwt, org }
+  } catch (e) { return { jwt: '', org: '', err: '读不到本页 localStorage：' + e.message } }
+}
+$('try-capture').addEventListener('click', () => {
+  const c = readSiteCreds()
+  if (c.jwt) { $('siteJwt').value = c.jwt; $('siteErr').textContent = '已读到 JWT' + (c.org ? ' 与组织码' : '，组织码没读到请手填') }
+  else $('siteErr').textContent = '这个页面读不到官网的 localStorage（不同域名）。请按下面提示粘贴。'
+})
+$('use-site').addEventListener('click', async () => {
+  const token = $('siteJwt').value.trim()
+  const organizationCode = $('siteOrg').value.trim()
+  if (!token) return ($('siteErr').textContent = '粘贴 JWT')
+  $('siteErr').textContent = '授权中…'
+  try {
+    const r = await post('/api/login-jwt', { token, organizationCode })
+    if (!r.ok) throw new Error(r.message || '授权失败')
+    okScreen()
+  } catch (e) { $('siteErr').textContent = e.message }
+})
+const siteUrl = ${JSON.stringify(`https://www.letsmagic.cn/login`)}
+
 $('smsSend').addEventListener('click', sendStep)
 $('smsLogin').addEventListener('click', async () => {
   const phone = $('smsPhone').value.trim().replace(/[^0-9]/g, '')

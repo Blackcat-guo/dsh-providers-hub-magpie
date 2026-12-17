@@ -864,6 +864,271 @@ function probeLocal(site, { appData } = {}) {
   return undefined
 }
 
+// ── 手机短信登录（国内站；国际站没有这个端点）────────────────────────────
+//
+// 协议照上游 autoclaw-oauth.ts（真机实测）：
+//   POST {apiBase}/userapi/v1/agent-send-code  {phone, source_id, device_id}
+//        → {code:0, msg:"SUCCESS", data:{result:true}}（实测国内站 200）
+//   POST {apiBase}/userapi/v1/agent-login      {phone, code:<number>, source_id, device_id}
+//        → {code:0, data:{access_token, refresh_token, ...}}
+// ⚠ 国际站 `/userapi/v1/agent-send-code` 回 404「未找到资源」—— 只给国内站挂。
+// ⚠ 验证码必须是**数字**（上游实测：字符串会 400001 Request data error）。
+
+const SMS_SEND_PATH = '/userapi/v1/agent-send-code'
+const SMS_LOGIN_PATH = '/userapi/v1/agent-login'
+
+/** 登录/发码用的头（上游同款：无 X-Version 也认，但带上更稳）。 */
+function smsHeaders(site) {
+  const ts = String(Math.floor(Date.now() / 1000))
+  return {
+    'Content-Type': 'application/json',
+    'User-Agent': `AutoClaw/${CLIENT_VERSION} (Windows-x64)`,
+    'X-Version': CLIENT_VERSION,
+    'X-Auth-Appid': APP_ID,
+    'X-Auth-TimeStamp': ts,
+    'X-Auth-Sign': sign(ts),
+    'X-Lang': 'zh-CN',
+    'X-Channel': 'official',
+    'X-Product': SOURCE_ID,
+  }
+}
+
+/** JWT 的 exp（毫秒）；不是 JWT 或读不到 → undefined（绝不编时间）。 */
+function jwtExpMs(accessToken) {
+  const parts = bareToken(accessToken).split('.')
+  if (parts.length < 2) return undefined
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const payload = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'))
+    const exp = Number(payload?.exp)
+    return Number.isFinite(exp) && exp > 0 ? exp * 1000 : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** 发送短信验证码（国内站）。 */
+export async function sendAutoclawSms(site, phone, deviceId) {
+  const res = await fetch(`${site.apiBase}${SMS_SEND_PATH}`, {
+    method: 'POST',
+    headers: smsHeaders(site),
+    body: JSON.stringify({ phone, source_id: SOURCE_ID, device_id: deviceId }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(`发送验证码失败（HTTP ${res.status}）`)
+  if (json?.code !== 0) throw new Error(json?.msg ?? `发送验证码失败（code=${json?.code}）`)
+  return true
+}
+
+/** 验证码换凭据（国内站）。 */
+export async function loginAutoclawSms(site, phone, code, deviceId) {
+  const num = Number(String(code ?? '').trim())
+  if (!Number.isSafeInteger(num)) throw new Error('验证码必须是纯数字')
+  const res = await fetch(`${site.apiBase}${SMS_LOGIN_PATH}`, {
+    method: 'POST',
+    headers: smsHeaders(site),
+    body: JSON.stringify({ phone, code: num, source_id: SOURCE_ID, device_id: deviceId }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  const json = await res.json().catch(() => null)
+  if (!res.ok) throw new Error(`登录失败（HTTP ${res.status}）`)
+  if (json?.code !== 0 || json?.data === undefined) {
+    throw new Error(json?.msg ?? `登录失败（code=${json?.code}）`)
+  }
+  const d = json.data
+  const accessToken = bareToken(d.access_token ?? d.accessToken)
+  if (accessToken === '') throw new Error('登录成功但响应里没有 access_token')
+  const refreshToken = bareToken(d.refresh_token ?? d.refreshToken)
+  const declared = Number.isFinite(d.expires_at) ? Number(d.expires_at)
+    : Number.isFinite(d.expires_in) ? Date.now() + Number(d.expires_in) * 1000
+      : undefined
+  const expiresAt = jwtExpMs(accessToken) ?? (declared !== undefined ? (declared >= 1e12 ? declared : declared * 1000) : undefined)
+  const userId = d.user_id ?? jwtDeviceId(accessToken)
+  return {
+    type: 'oauth',
+    channel: site.id,
+    accessToken,
+    ...(refreshToken !== '' ? { refreshToken } : {}),
+    ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+    ...(userId !== undefined ? { userId } : {}),
+    device_id: deviceId,
+    ...(typeof d.user_phone === 'string' && d.user_phone !== '' ? { phone: d.user_phone } : { phone }),
+    site: 'cn',
+  }
+}
+
+function smsLoginHtml(site) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 ${site.displayName}</title>
+<style>
+  :root{color-scheme:light dark;--accent:#0a84ff;--green:#34c759;--red:#ff3b30;--muted:#8e8e93;--line:rgba(128,128,128,.28)}
+  body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;max-width:460px;margin:28px auto;padding:0 20px;-webkit-text-size-adjust:100%}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:16px}
+  label{display:block;font-size:12px;color:var(--muted);margin:14px 0 4px}
+  input{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--line);border-radius:10px;font-size:16px;background:transparent;color:inherit}
+  button{width:100%;padding:12px;margin-top:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font-size:15px;font-weight:500}
+  button:disabled{opacity:.45}
+  .big{padding:14px;font-size:16px;background:var(--green)}
+  .err{color:var(--red);font-size:13px;margin-top:10px;min-height:18px}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.6}
+  .card{border:1px solid var(--line);border-radius:14px;padding:14px 14px 16px;margin-top:14px}
+  .card h2{font-size:15px;font-weight:600;margin:0}
+</style></head><body>
+<h1>登录 ${site.displayName}</h1>
+<div class="sub">手机号 + 短信验证码 · 手机 Firefox 直接可用</div>
+<div class="card">
+  <h2>① 填手机号，收验证码</h2>
+  <label>手机号（不带国家码）</label>
+  <input id="phone" inputmode="numeric" placeholder="11 位手机号">
+  <button id="send">发送验证码</button>
+  <label>短信验证码</label>
+  <input id="code" inputmode="numeric" maxlength="6" placeholder="6 位数字">
+  <button id="go" class="big">登录</button>
+  <div class="err" id="err"></div>
+  <div class="hint">验证码由 AutoClaw 官方发送（同官网登录）。登录成功后本页自动结束，回到 magpie 即可。</div>
+</div>
+<script>
+const $ = (id) => document.getElementById(id)
+const err = $('err')
+const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json())
+let cool = 0, timer = null
+function cooldown(sec) {
+  cool = Date.now() + sec * 1000
+  const tick = () => {
+    const left = Math.ceil((cool - Date.now()) / 1000)
+    if (left > 0) { $('send').disabled = true; $('send').textContent = '重新发送 (' + left + 's)'; return }
+    $('send').disabled = false; $('send').textContent = '发送验证码'; clearInterval(timer); timer = null
+  }
+  clearInterval(timer); tick(); timer = setInterval(tick, 500)
+}
+$('send').addEventListener('click', async () => {
+  const phone = $('phone').value.trim().replace(/[^0-9]/g, '')
+  if (!/^1[0-9]{10}$/.test(phone)) return (err.textContent = '填 11 位手机号')
+  $('send').disabled = true; err.textContent = '发送中…'
+  try {
+    const r = await post('/api/send', { phone })
+    if (!r.ok) throw new Error(r.message || '发送失败')
+    err.textContent = ''; cooldown(60)
+  } catch (e) { err.textContent = e.message; $('send').disabled = false }
+})
+$('go').addEventListener('click', async () => {
+  const phone = $('phone').value.trim().replace(/[^0-9]/g, '')
+  const code = $('code').value.trim()
+  if (!/^1[0-9]{10}$/.test(phone)) return (err.textContent = '填 11 位手机号')
+  if (!/^[0-9]{4,8}$/.test(code)) return (err.textContent = '填短信验证码')
+  $('go').disabled = true; err.textContent = '登录中…'
+  try {
+    const r = await post('/api/login', { phone, code })
+    if (!r.ok) throw new Error(r.message || '登录失败')
+    document.body.innerHTML = '<h1>登录成功</h1><div class="hint" style="margin-top:10px">可以关闭此页面返回 magpie</div>'
+  } catch (e) { err.textContent = e.message; $('go').disabled = false }
+})
+</script>
+</body></html>`
+}
+
+/** 国内站手机短信登录：起本地页（127.0.0.1）→ 发码 → 换凭据。 */
+async function startSmsLoginFlow(site) {
+  const { createServer } = await import('node:http')
+  const { isTrustedLoopbackRequest } = await import('./login-security.mjs')
+  const deviceId = randomBytes(16).toString('hex')
+  let settleOk, settleFail
+  const result = new Promise((resolve, reject) => { settleOk = resolve; settleFail = reject })
+  result.catch(() => {})
+  let server
+  let closed = false
+  let timer
+  let port = 0
+  const closeServer = () => new Promise((resolve) => {
+    if (closed || !server) return resolve()
+    closed = true
+    clearTimeout(timer)
+    server.close(() => resolve())
+  })
+  const sendJson = (res, status, data) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify(data))
+  }
+  const readBody = async (req) => {
+    const chunks = []
+    let total = 0
+    for await (const chunk of req) {
+      total += chunk.length
+      if (total > 64 * 1024) throw new Error('请求体过大')
+      chunks.push(chunk)
+    }
+    const text = Buffer.concat(chunks).toString('utf8')
+    return text.length === 0 ? {} : JSON.parse(text)
+  }
+  timer = setTimeout(() => {
+    settleFail(new Error(`${site.displayName} 登录超时（10 分钟内未完成）`))
+    void closeServer()
+  }, 10 * 60_000)
+  timer.unref?.()
+
+  server = createServer(async (req, res) => {
+    try {
+      if (!isTrustedLoopbackRequest(req, port)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('forbidden')
+        return
+      }
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (pathname === '/' || pathname === '/login') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(smsLoginHtml(site))
+        return
+      }
+      if (pathname === '/api/send' && req.method === 'POST') {
+        const body = await readBody(req)
+        const phone = String(body.phone ?? '').replace(/[^0-9]/g, '')
+        if (!/^1[0-9]{10}$/.test(phone)) return sendJson(res, 200, { ok: false, message: '手机号格式不对' })
+        try {
+          await sendAutoclawSms(site, phone, deviceId)
+          return sendJson(res, 200, { ok: true })
+        } catch (error) {
+          return sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      if (pathname === '/api/login' && req.method === 'POST') {
+        const body = await readBody(req)
+        const phone = String(body.phone ?? '').replace(/[^0-9]/g, '')
+        const code = String(body.code ?? '').trim()
+        try {
+          const credential = await loginAutoclawSms(site, phone, code, deviceId)
+          sendJson(res, 200, { ok: true })
+          settleOk(credential)
+          setTimeout(() => void closeServer(), 300)
+        } catch (error) {
+          sendJson(res, 200, { ok: false, message: error instanceof Error ? error.message : String(error) })
+        }
+        return
+      }
+      res.writeHead(404); res.end('not found')
+    } catch (error) {
+      sendJson(res, 400, { ok: false, message: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  try {
+    port = await new Promise((resolve, reject) => {
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address()
+        typeof addr === 'object' && addr !== null ? resolve(addr.port) : reject(new Error('无法获取端口'))
+      })
+      server.on('error', reject)
+    })
+    server.unref?.()
+  } catch (error) {
+    await closeServer()
+    throw error
+  }
+  return { loginUrl: `http://127.0.0.1:${port}/login`, result }
+}
+
 // ── 渠道导出 ────────────────────────────────────────────────────────────
 
 /**
@@ -882,7 +1147,15 @@ function makeAutoclawChannel(site) {
      * ① 读取桌面端登录态。返回 `{ url, result }`：magpie 等这个 promise 拿凭据。
      * ⚠️ 不打开浏览器、不产生 URL —— 纯本地读取。
      */
-    beginLogin: () => {
+    beginLogin: (_openBrowser, { arg } = {}) => {
+      // 国内站：手机短信登录（手机 Firefox 可用，不需要桌面端）
+      if (site.id === SITES.cn.id && arg === 'sms') {
+        return startSmsLoginFlow(site).then((flow) => ({
+          url: flow.loginUrl,
+          result: flow.result,
+          instructions: '在打开的登录页里填手机号、收验证码并登录，完成后回到 magpie 即可。',
+        }))
+      }
       let result
       try {
         const credential = probeLocal(site)
@@ -926,7 +1199,12 @@ function makeAutoclawChannel(site) {
         result,
       }
     },
-    loginMethods: [{ label: `读取 AutoClaw 桌面端登录态（${site.displayName}）——注意：导入会作废桌面客户端的会话，客户端之后需要重新登录` }],
+    loginMethods: site.id === SITES.cn.id
+      ? [
+          { label: '手机号 + 短信验证码登录（国内版，手机可用）', arg: 'sms' },
+          { label: `读取 AutoClaw 桌面端登录态（${site.displayName}）——注意：导入会作废桌面客户端的会话，客户端之后需要重新登录`, arg: 'desktop' },
+        ]
+      : [{ label: `读取 AutoClaw 桌面端登录态（${site.displayName}）——注意：导入会作废桌面客户端的会话，客户端之后需要重新登录` }],
 
     /** ② 粘贴凭据：单输入框，JSON 或两行 key=value 都收。 */
     apiAuth: {
@@ -1014,6 +1292,8 @@ export {
   neutralizePersonaFingerprint as autoclawNeutralizePersonaFingerprint,
   headersFor as autoclawHeadersFor,
   probeLocal as autoclawProbeLocal,
+  sendAutoclawSms as autoclawSendSms,
+  loginAutoclawSms as autoclawLoginSms,
   SITES as AUTOCLAW_SITES,
   FALLBACK_MODEL_IDS as AUTOCLAW_FALLBACK_IDS,
 }

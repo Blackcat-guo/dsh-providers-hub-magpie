@@ -1966,8 +1966,10 @@ async function refreshMarvis(credential, persist) {
 
 /** 两条登录路（oauth 入口） */
 const LOGIN_METHODS = [
-  { label: 'QQ 登录（隔离浏览器窗口）', arg: 'QC' },
-  { label: '微信登录（隔离浏览器窗口）', arg: 'WX' },
+  { label: 'QQ 登录（手机浏览器：授权后把地址栏链接贴回）', arg: 'QC-web' },
+  { label: '微信登录（手机浏览器：授权后把地址栏链接贴回）', arg: 'WX-web' },
+  { label: 'QQ 登录（隔离浏览器窗口，桌面）', arg: 'QC' },
+  { label: '微信登录（隔离浏览器窗口，桌面）', arg: 'WX' },
 ]
 
 const LOGIN_INSTRUCTIONS = {
@@ -2083,6 +2085,186 @@ function oauthLoginFlow(loginType, deps) {
   return { url, opened: true, instructions: LOGIN_INSTRUCTIONS[loginType], result }
 }
 
+// ── 手机浏览器登录（本地页 + 粘贴回调链接）──────────────────────────────
+//
+// 手机 Firefox 起不了隔离 Chromium（隔离窗口 + CDP 拦回调是桌面那条路）。
+// 但回调地址 `…/marvis_oauth?code=…` 在浏览器里**直连**会回 -109（缺
+// Ual-Access-Guid），且 code 不会被消费 —— 所以手机可以这样走：
+//   ① 本机登录页点「去 QQ / 微信 登录」→ 在浏览器里完成授权 → 地址栏停在回调链接上；
+//   ② 把那条链接贴回本页 → 插件带**本次登录生成的 guid** 换一次 → 登录态到手。
+// ⚠ guid 必须与发起授权时的那一把一致（token 绑 guid），所以本流程自己持有一份，
+//   不能走 `parseCallback` 的兜底随机 guid。
+// ⚠ 本地页约定同 astudio / magicrew：只监听 127.0.0.1，非本页源的 POST 一律 403。
+
+function webLoginHtml(authUrl, platform) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 腾讯 Marvis</title>
+<style>
+  :root{color-scheme:light dark;--accent:#0a84ff;--green:#34c759;--red:#ff3b30;--muted:#8e8e93;--line:rgba(128,128,128,.28)}
+  body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;max-width:460px;margin:28px auto;padding:0 20px;-webkit-text-size-adjust:100%}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:16px}
+  label{display:block;font-size:12px;color:var(--muted);margin:14px 0 4px}
+  input,textarea{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--line);border-radius:10px;font-size:15px;background:transparent;color:inherit}
+  button{width:100%;padding:12px;margin-top:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font-size:15px;font-weight:500}
+  button:disabled{opacity:.45}
+  .big{padding:14px;font-size:16px;background:var(--green)}
+  .err{color:var(--red);font-size:13px;margin-top:10px;min-height:18px}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.6}
+  .card{border:1px solid var(--line);border-radius:14px;padding:14px 14px 16px;margin-top:14px}
+  .card h2{font-size:15px;font-weight:600;margin:0}
+</style></head><body>
+<h1>登录 腾讯 Marvis</h1>
+<div class="sub">${platform} 授权 · 手机浏览器可用</div>
+
+<div class="card">
+  <h2>① 去 ${platform} 登录</h2>
+  <div class="hint">点下面按钮 → 在浏览器里用 ${platform} 完成授权 → 页面会跳到一个
+  <code>yybadaccess.3g.qq.com/marvis_client_login/marvis_oauth?code=…</code> 的地址（显示报错是正常的）→
+  复制地址栏那条链接，贴到下面。</div>
+  <a href="${authUrl}" target="_blank" rel="noopener" style="display:block;text-decoration:none">
+    <button class="big" type="button">去 ${platform} 登录</button>
+  </a>
+</div>
+
+<div class="card">
+  <h2>② 把回调链接贴回来</h2>
+  <label>授权后地址栏里的完整链接</label>
+  <textarea id="cb" rows="4" placeholder="https://yybadaccess.3g.qq.com/marvis_client_login/marvis_oauth?code=…"></textarea>
+  <button id="go" class="big">完成授权</button>
+  <div class="err" id="err"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id)
+$('go').addEventListener('click', async () => {
+  const url = $('cb').value.trim()
+  if (!url) return ($('err').textContent = '先把地址栏里的链接贴进来')
+  $('go').disabled = true
+  $('err').textContent = '授权中…'
+  try {
+    const r = await fetch('/api/exchange', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }).then((x) => x.json())
+    if (!r.ok) throw new Error(r.message || '授权失败')
+    document.body.innerHTML = '<h1>登录成功</h1><div class="hint" style="margin-top:10px">可以关闭此页面返回 magpie</div>'
+  } catch (e) {
+    $('err').textContent = e.message
+    $('go').disabled = false
+  }
+})
+</script>
+</body></html>`
+}
+
+/** 手机浏览器 OAuth：本地页 + 粘贴回调链接 → 带本次 guid 换登录态 */
+async function webLoginFlow(loginType, deps) {
+  const guid = newDeviceGuid()
+  const authUrl = authorizeUrl(loginType, guid)
+  const platform = platformLabel(loginType === 'WX' ? '2' : '1')
+
+  const { createServer } = await import('node:http')
+  const { isTrustedLoopbackRequest } = await import('./login-security.mjs')
+  const LOGIN_WINDOW_MS = 10 * 60_000
+  let settleOk, settleFail
+  const result = new Promise((resolve, reject) => { settleOk = resolve; settleFail = reject })
+  result.catch(() => {})
+  let server
+  let closed = false
+  let timer
+  let port = 0
+  const closeServer = () => new Promise((resolve) => {
+    if (closed || !server) return resolve()
+    closed = true
+    clearTimeout(timer)
+    server.close(() => resolve())
+  })
+  const sendJson = (res, status, data) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.end(JSON.stringify(data))
+  }
+  const readBody = async (req) => {
+    const chunks = []
+    let total = 0
+    for await (const chunk of req) {
+      total += chunk.length
+      if (total > 64 * 1024) throw new Error('请求体过大')
+      chunks.push(chunk)
+    }
+    const text = Buffer.concat(chunks).toString('utf8')
+    return text.length === 0 ? {} : JSON.parse(text)
+  }
+  timer = setTimeout(() => {
+    settleFail(new Error('腾讯 Marvis 登录超时（10 分钟内未完成）'))
+    void closeServer()
+  }, LOGIN_WINDOW_MS)
+  timer.unref?.()
+
+  server = createServer(async (req, res) => {
+    try {
+      if (!isTrustedLoopbackRequest(req, port)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('forbidden')
+        return
+      }
+      const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname
+      if (pathname === '/' || pathname === '/login') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(webLoginHtml(authUrl, platform))
+        return
+      }
+      if (pathname === '/api/exchange' && req.method === 'POST') {
+        const body = await readBody(req)
+        const callbackUrl = String(body.url ?? '').trim()
+        if (!/^https?:\/\//i.test(callbackUrl)) {
+          return sendJson(res, 200, { ok: false, message: '要贴完整的 http(s) 回调链接' })
+        }
+        try {
+          // ⚠ 用本次授权生成的 guid（token 绑 guid），不带就 -109
+          let acct = await deps.parseCallback(callbackUrl, '', { loginType, guid })
+          acct = await withProfile({ ...acct, guid }, loginType, deps)
+          const credential = loginCredential(
+            { ...acct, guid, loginType: acct.loginType ?? LOGIN_TYPE[loginType] ?? '1' },
+            loginType,
+          )
+          sendJson(res, 200, { ok: true, message: '登录成功' })
+          settleOk(credential)
+          setTimeout(() => void closeServer(), 300)
+        } catch (err) {
+          const msg = String(err?.message ?? err)
+          sendJson(res, 200, { ok: false, message: msg })
+        }
+        return
+      }
+      res.writeHead(404); res.end('not found')
+    } catch (error) {
+      sendJson(res, 400, { ok: false, message: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  try {
+    port = await new Promise((resolve, reject) => {
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address()
+        typeof addr === 'object' && addr !== null ? resolve(addr.port) : reject(new Error('无法获取端口'))
+      })
+      server.on('error', reject)
+    })
+    server.unref?.()
+  } catch (error) {
+    await closeServer()
+    throw error
+  }
+
+  return {
+    url: `http://127.0.0.1:${port}/login`,
+    instructions: `在打开的登录页里点「去 ${platform} 登录」完成授权，再把地址栏的回调链接贴回页面。`,
+    result,
+  }
+}
+
 /**
  * 渠道登录入口。
  * @param {{ arg?: 'QC'|'WX', _deps?: object }} [opts]
@@ -2096,6 +2278,9 @@ function beginLogin(opts = {}) {
     parseCallback,
     fetchUserProfile,
     ...opts._deps,
+  }
+  if (arg === 'QC-web' || arg === 'WX-web') {
+    return webLoginFlow(arg === 'WX-web' ? 'WX' : 'QC', deps)
   }
   return oauthLoginFlow(arg === 'WX' ? 'WX' : 'QC', deps)
 }
