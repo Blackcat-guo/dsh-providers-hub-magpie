@@ -60,6 +60,7 @@ export function makeChannelPlugin(ch) {
 
       auth: {
         provider: ch.id,
+        ...(ch.icon ? { icon: ch.icon } : {}),
         methods: [
           {
             type: "api",

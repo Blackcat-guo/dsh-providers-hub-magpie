@@ -22,6 +22,8 @@ export function lazyHubPlugin(specifier, channelExport, label) {
     ])
     const channel = mod[channelExport]
     if (!channel) throw new Error(`${label} 渠道加载失败：缺少导出 ${channelExport}`)
+    const { OWN_ICONS } = await import('../icons.mjs')
+    if (!channel.icon && OWN_ICONS[channel.id]) channel.icon = OWN_ICONS[channel.id]
     return makeHubPlugin(channel)
   }
 

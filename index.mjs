@@ -49,6 +49,7 @@ import { baizhiChannel } from "./src/baizhi.mjs"
 import { DshGeminiPlugin } from "./src/gemini.mjs"
 import { DshTodayPlugin } from "./src/today.mjs"
 import { HUB_CHANNELS, lazyHubPlugin } from "./src/hub/providers.mjs"
+import { OWN_ICONS } from "./src/icons.mjs"
 
 /** Gemini Code Assist —— Google 账号，浏览器登录走手机回环回调。 */
 export { DshGeminiPlugin }
@@ -57,16 +58,16 @@ export { DshGeminiPlugin }
 export { DshTodayPlugin }
 
 /** 魔搭 ModelScope（国内站）。 */
-export const DshModelscopePlugin = makeChannelPlugin(modelscopeChannel)
+export const DshModelscopePlugin = makeChannelPlugin({ ...modelscopeChannel, icon: OWN_ICONS["dsh-modelscope"] })
 
 /** 魔搭 ModelScope（国际站）。 */
-export const DshModelscopeIntlPlugin = makeChannelPlugin(modelscopeIntlChannel)
+export const DshModelscopeIntlPlugin = makeChannelPlugin({ ...modelscopeIntlChannel, icon: OWN_ICONS["dsh-modelscope-intl"] })
 
 /** 七牛云 AI。 */
-export const DshQiniuPlugin = makeChannelPlugin(qiniuChannel)
+export const DshQiniuPlugin = makeChannelPlugin({ ...qiniuChannel, icon: OWN_ICONS["dsh-qiniu"] })
 
 /** 百智云（Anthropic 协议）。 */
-export const DshBaizhiPlugin = makeChannelPlugin(baizhiChannel)
+export const DshBaizhiPlugin = makeChannelPlugin({ ...baizhiChannel, icon: OWN_ICONS["dsh-baizhi"] })
 
 // 社区渠道：全部懒加载，首次调用才解析对应的协议模块。
 const [astudio, accio, lobsterai, magicrew, magicrewIntl, autoclaw, autoclawCn, loomy,
