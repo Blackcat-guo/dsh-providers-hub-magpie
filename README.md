@@ -66,7 +66,7 @@ https://github.com/Blackcat-guo/dsh-providers-hub-magpie
 
 **更新**：Magpie → 插件 → 本插件卡片 → **更新**（重新拉取仓库）。没有更新按钮的
 版本，移除后按上面地址重装即可；账号与 Key 存在 Magpie 自己的账号槽里，重装不丢。
-更新后确认版本为 **0.4.2**、供应商数量为 21。
+更新后确认版本为 **0.4.3**、供应商数量为 21。
 
 **文件位置**：插件代码在 Magpie 的插件目录（通常 `~/.config/magpie/plugins/` 下对应
 仓库的子目录），凭据由 Magpie 自己保管（`~/.config/magpie/`），本插件**不写任何

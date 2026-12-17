@@ -1,6 +1,6 @@
 {
   "name": "dsh-providers-hub-magpie",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "dsh-providers-hub 的 Magpie 二创（手机优先）：21 个供应商，浏览器登录走手机 Firefox 回环回调，带厂商图标与懒加载",
   "type": "module",
   "main": "./index.mjs",

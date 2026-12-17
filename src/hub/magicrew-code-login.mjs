@@ -293,43 +293,68 @@ async function probeGet(url, auth, site) {
 export async function fetchOrgs(site, jwt) {
   lastOrgProbeCodes = []
   lastOrgProbeReport = []
+  const magic = site.host
   const auths = [
     { tag: '裸', value: jwt },
     { tag: 'Bearer', value: `Bearer ${jwt}` },
+    { tag: '无头', value: null },
   ]
-  const magic = site.host
 
-  // ① 登录码
+  // ① 登录码：先问 auth/environment；问不到就把令牌本身当登录码试（前端
+  //    bindMagicAuthorization 传的 login_code 就是这把 access_token）。
   let loginCode = ''
-  for (const a of auths) {
+  for (const a of auths.slice(0, 2)) {
     const r = await probeGet(`${magic}/api/v1/auth/environment`, a.value, site)
-    const code = r.json?.data?.login_code ?? r.json?.login_code
+    const code = r.json?.data?.login_code
     lastOrgProbeReport.push(`env(${a.tag}):${r.status}/${r.json?.code ?? '-'}/${code ? 'lc✓' : 'lc✗'}`)
     if (typeof code === 'string' && code) { loginCode = code; break }
   }
+  const codes = [...new Set([loginCode, jwt].filter(Boolean))]
 
   const endpoints = [
-    { tag: 'login-data', url: `${magic}/api/v1/aggregation/login-data?teamshare_login_code=${encodeURIComponent(loginCode)}` },
-    { tag: 'auth-status', url: `${magic}/api/v1/auth/status?login_code=${encodeURIComponent(loginCode)}` },
+    { tag: 'login-data', url: (lc) => `${magic}/api/v1/aggregation/login-data?teamshare_login_code=${encodeURIComponent(lc)}` },
+    { tag: 'auth-status', url: (lc) => `${magic}/api/v1/auth/status?login_code=${encodeURIComponent(lc)}` },
+  ]
+  const fixed = [
     { tag: 'me-organizations', url: `${magic}/api/v1/contact/accounts/me/organizations` },
-    { tag: 'contact-me', url: `${magic}/api/v1/contact/users/me` },
   ]
 
-  for (const a of auths) {
+  for (const lc of codes) {
     for (const ep of endpoints) {
-      const r = await probeGet(ep.url, a.value, site)
-      const code = r.json?.code
-      lastOrgProbeReport.push(`${ep.tag}(${a.tag}):${r.status}/${code ?? '-'}`)
-      if (r.status !== 200 || !r.json) continue
-      if (typeof code === 'number' && code !== 1000 && code !== 0) {
-        lastOrgProbeCodes.push(code)
-        continue
+      for (const a of auths) {
+        const r = await probeGet(ep.url(lc), a.value, site)
+        noteProbe(ep.tag, a.tag, r, lc === jwt ? 'tok' : 'lc')
+        const orgs = orgsFromResponse(r)
+        if (orgs.length) return orgs
       }
-      const direct = pickOrgCodes(r.json?.data ?? r.json)
-      if (direct.length) return direct
+    }
+  }
+  for (const ep of fixed) {
+    for (const a of auths.slice(0, 2)) {
+      const r = await probeGet(ep.url, a.value, site)
+      noteProbe(ep.tag, a.tag, r)
+      const orgs = orgsFromResponse(r)
+      if (orgs.length) return orgs
     }
   }
   return []
+}
+
+function noteProbe(tag, authTag, r, codeTag) {
+  const code = r.json?.code
+  const bit = r.status === 200 && r.json ? `${r.status}/${code ?? '-'}` : `${r.status || 'ERR'}/${code ?? '-'}`
+  const shape = r.json ? Object.keys(r.json?.data ?? {}).slice(0, 4).join('|') : ''
+  lastOrgProbeReport.push(`${tag}(${authTag}${codeTag ? '/' + codeTag : ''}):${bit}${shape ? ` {${shape}}` : ''}`)
+  if (typeof code === 'number' && code !== 1000 && code !== 0 && !lastOrgProbeCodes.includes(code)) {
+    lastOrgProbeCodes.push(code)
+  }
+}
+
+function orgsFromResponse(r) {
+  if (r.status !== 200 || !r.json) return []
+  const code = r.json?.code
+  if (typeof code === 'number' && code !== 1000 && code !== 0) return []
+  return pickOrgCodes(r.json?.data ?? r.json)
 }
 
 /** 探针报告（给错误信息用）。 */
