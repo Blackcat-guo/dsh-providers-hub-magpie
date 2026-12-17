@@ -2,10 +2,12 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import * as entry from "../index.mjs"
 
-const plugins = Object.entries(entry).filter(([, v]) => typeof v === "function")
+const all = Object.entries(entry).filter(([, v]) => typeof v === "function")
+const plugins = all.filter(([name]) => name.startsWith("Dsh"))
+const hubPlugins = all.filter(([name]) => name.startsWith("Hub"))
 const ids = ["dsh-modelscope", "dsh-modelscope-intl", "dsh-qiniu", "dsh-baizhi", "dsh-gemini", "dsh-today"]
 
-test("每个函数导出都是一个插件，且只有六个", () => {
+test("自有渠道仍然是六个插件", () => {
   assert.deepEqual(plugins.map(([name]) => name).sort(), [
     "DshBaizhiPlugin",
     "DshGeminiPlugin",
@@ -14,6 +16,20 @@ test("每个函数导出都是一个插件，且只有六个", () => {
     "DshQiniuPlugin",
     "DshTodayPlugin",
   ])
+})
+
+test("社区渠道十五条，provider id 互不重复", async () => {
+  assert.equal(hubPlugins.length, 15)
+  const seen = new Set()
+  for (const [name, make] of hubPlugins) {
+    const plugin = await make({ client: {} })
+    const id = plugin?.auth?.provider
+    assert.ok(id, `${name} 没声明 provider id`)
+    assert.ok(!seen.has(id), `${name} 的 provider id 重复：${id}`)
+    seen.add(id)
+    assert.ok(plugin.auth.methods.length >= 1, `${name} 没有登录入口`)
+    assert.ok(plugin.auth.methods[0].label)
+  }
 })
 
 for (const [name, make] of plugins) {

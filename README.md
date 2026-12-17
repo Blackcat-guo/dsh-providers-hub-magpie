@@ -1,120 +1,110 @@
-# dsh-providers-hub · Magpie 二创（手机浏览器登录版）
+# Providers Hub（Magpie 二创 · 手机优先）
 
-[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub)（作者 JetLi，MIT）是
-DeepSeek Harness 的渠道聚合插件。本仓库是它的 **Magpie 适配版本**，不是上游官方发布。
+[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub) 的 Magpie 适配版，
+**21 个供应商**，每个供应商带厂商图标，浏览器登录走**本机回环回调**——手机 Firefox
+完成授权后自动跳回，不依赖电脑、不用复制粘贴。
 
-Magpie 是 Android 上的 AI 网关（yetone/magpie），只认 **OpenCode provider 插件**。
-上游是 Cordis/DSH bundle，直接装进 Magpie 会失败（`self.ctx.reflect.provide` 不存在），
-所以这里按 Magpie 的插件契约重写。
+> 这是二创 / 派生实现，不是上游官方发布。渠道协议来源与版权见 [NOTICE.md](NOTICE.md)。
 
-## 这一版改了什么
+## 供应商一览
 
-上游的「浏览器登录」默认电脑端：`open` / `xdg-open` 拉起桌面浏览器、回调落在电脑上。
-**Magpie 跑在手机上**，这一版把它改成手机可用：
-
-- 授权页由 Magpie 用系统 Intent 打开，默认浏览器是**手机 Firefox** 即可；
-- 回调是插件自己在手机本机起的**回环 URL**（`http://localhost:<随机端口>/oauth-callback`），
-  浏览器授权完跳回来，插件当场接住 `code`，不需要电脑、不写死端口；
-- 浏览器回不来时，把地址栏整条地址粘回 Magpie 也能完成 —— Magpie 会把这条地址
-  转发到插件的回环端口，走同一条回调路径；
-- 同时监听 `127.0.0.1` 与 `::1`：手机浏览器常把 `localhost` 解析成 IPv6。
-
-## 支持的渠道
-
-| 渠道 | 供应商 id | 协议 | 登录 |
+| 供应商 | provider id | 登录方式 | 手机可用 |
 | --- | --- | --- | --- |
-| Gemini Code Assist | `dsh-gemini` | `@ai-sdk/google`（Code Assist） | **Google OAuth 回环回调（手机 Firefox）** |
-| Today | `dsh-today` | OpenAI 兼容（插件翻译） | 手机号 + 短信验证码；浏览器会话 Cookie |
-| 魔搭 ModelScope（国内站） | `dsh-modelscope` | OpenAI 兼容 | 粘贴 API Key |
-| 魔搭 ModelScope（国际站） | `dsh-modelscope-intl` | OpenAI 兼容 | 粘贴 API Key |
-| 七牛云 AI | `dsh-qiniu` | OpenAI 兼容 | 粘贴 API Key |
-| 百智云 BaiZhiCloud | `dsh-baizhi` | Anthropic | 粘贴 API Key |
+| Gemini Code Assist | `dsh-gemini` | Google OAuth，回环回调 | ✅ Firefox |
+| Today（国内） | `dsh-today` | 手机验证码 / 粘贴会话 Cookie | ✅ |
+| Today（国际） | `hub-today-intl` | 粘贴会话 Cookie | ✅ |
+| 魔搭 ModelScope | `dsh-modelscope` | API Key | ✅ |
+| 魔搭国际站 | `dsh-modelscope-intl` | API Key | ✅ |
+| 七牛云 AI | `dsh-qiniu` | API Key | ✅ |
+| 百智云 | `dsh-baizhi` | API Key（Anthropic 协议） | ✅ |
+| AStudio（讯飞） | `hub-astudio` | 本机登录页 → 讯飞账号授权，回环回调 | ✅ Firefox |
+| Accio（阿里） | `hub-accio` | PKCE + 回环回调（国内 / 国际两个入口） | ✅ Firefox |
+| LobsterAI（有道龙虾） | `hub-lobsterai` | 门户 OAuth + 回环回调；可粘贴导入 | ✅ Firefox / 粘贴 |
+| 超级麦吉 MagiCrew（国内） | `hub-magicrew` | 本机登录页 + 回环回调 | ✅ Firefox |
+| MagiCrew（国际） | `hub-magicrew-intl` | 本机登录页 + 回环回调 | ✅ Firefox |
+| AutoClaw（国际） | `hub-autoclaw` | 读取桌面端登录态，或粘贴凭据 | ✅ 粘贴 / ❌ 桌面导入 |
+| AutoClaw（国内） | `hub-autoclaw-cn` | 同上 | ✅ 粘贴 / ❌ 桌面导入 |
+| Loomy（讯飞） | `hub-loomy` | 本机登录页：微信扫码 / 手机短信 | ✅ Firefox |
+| MonkeyCode（国内） | `hub-monkeycode` | 登录页换 Key，或手动粘贴 Key + 签名密钥 | ✅ |
+| MonkeyCode（国际） | `hub-monkeycode-intl` | 同上 | ✅ |
+| 千问办公（国际） | `hub-qwenwork-intl` | OAuth 设备流，本机回环回调 | ✅ Firefox |
+| 扣子 Coze | `coze` | 官方 CLI 设备码登录 | ✅ |
+| 玻尔·科学空间 | `hub-bohr` | 隔离 Chromium 窗口 / 桌面端导入 / 粘贴 `cpa_` Key | ⚠️ 仅粘贴 Key |
+| 腾讯 Marvis | `hub-marvis` | 隔离浏览器 QQ / 微信登录 | ❌ 需桌面 Chromium |
 
-### Gemini Code Assist 的登录流程
+模型 id 形如 `hub-astudio/glm-5.3`、`dsh-gemini/gemini-2.5-pro`；每个供应商在
+Magpie 里独立开关、独立额度、独立故障转移。
 
-1. Magpie 供应商设置里点「Gemini 浏览器登录（手机 Firefox）」；
-2. Magpie 打开 Google 授权页（默认浏览器是 Firefox 就会在 Firefox 里打开）；
-3. 选账号、允许访问；
-4. Google 跳回 `http://localhost:<端口>/oauth-callback`，页面显示「登录完成」；
-5. Magpie 收到账号，模型列表出现 `Gemini 3.8 Flash`。
+## 手机 Firefox 回调登录
 
-授权地址里的 `redirect_uri` 是**每次随机的回环端口**（RFC 8252 原生应用回环重定向），
-`state` 每次随机且回调必须匹配。不写死端口是为了不撞端口、也不要求用户改配置。
+1. Magpie 调起系统浏览器（把 **Firefox 设为默认浏览器**即可）；
+2. 浏览器打开厂商授权页 / 本机登录页，完成账号登录；
+3. 授权完成 302 回 `http://127.0.0.1:<随机端口>/callback…`，插件在**同一台手机**
+   的 Magpie 进程里接住 code，立刻换 token 存进 Magpie 的账号槽；
+4. 浏览器显示「登录成功，可以关闭此页」，Magpie 里点该供应商即可用。
 
-### Today 的登录流程
+要点：
 
-Today 官方没有 OAuth 回调，所以有两路：
+- 回环服务器只监听 `127.0.0.1`，端口随机，登录结束即关；state / PKCE 校验不通过
+  的回调一律拒收。
+- Magpie 必须和浏览器在**同一台设备**上。Magpie 跑在另一台电脑或 Docker 里时，
+  浏览器到不了容器内的 127.0.0.1，请改用该渠道提供的「粘贴凭据 / 粘贴回调地址」
+  入口（LobsterAI、MonkeyCode、AutoClaw、Bohr 等有）。
+- 需要桌面 Chromium 的入口（Marvis、Bohr 的隔离窗口、AutoClaw 桌面导入）在手机上
+  会明确报错，不会卡住；请换用上表里的粘贴入口。
 
-- **手机验证码**（推荐）：填 11 位手机号 → 收短信 → 填验证码；
-- **浏览器会话**：在 Firefox 里登录 todayai.cn，把会话 Cookie（`session=…` 那一项，
-  整段 Cookie 粘进来也认）粘回 Magpie。
+## 安装与更新
 
-拿到 session token 后，插件每次请求前用它现换 115 秒 JWT，过期自动换新。
-
-> Today 上游没有工具调用、没有 token 流式：模型如实声明 `tool_call: false`，
-> 流式是把全文切片成 SSE 块，和 today-proxy 的表现一致。
-
-## 安装
-
-在 Magpie App 里：设置 → 插件 → 添加，填本仓库地址（或本机目录路径）。
-
-命令行：
-
-```sh
-magpie plugin add /path/to/dsh-providers-hub-magpie
-magpie plugin                     # 看装了哪些、登录了没
-magpie plugin login dsh-gemini    # 打印授权链接（--no-open 不打开浏览器）
-```
-
-装好后：添加供应商 → 从插件 → 选上面任意一个渠道。
-
-## 设计
-
-- **一个渠道一个供应商**：Magpie 的故障转移、单渠道开关都是 provider 粒度。
-- **回环回调引擎**（`src/loopback.mjs`）：动态端口、`state` 校验、超时、
-  宿主取消（abort）、完成页、粘贴地址兜底。手机 Firefox 能直接访问。
-- **Key 渠道是声明式的**（`src/channel.mjs` + `src/catalog.mjs`）：差异全在数据里，
-  远端 `/models` 拉不到就用离线快照；没有实测证据的上下文窗口写 0，不编数字。
-- **不写宿主文件**：凭据只经过 `getAuth()`，不落自己的旁路文件。
-- **零第三方依赖**：只用 `fetch` 与 `node:http`（回调监听）。
-
-## 测试
-
-```sh
-node --test tests/*.test.mjs
-```
-
-覆盖：入口导出集合、回调服务器（完成 / state 不匹配 / 超时 / 取消 / 404）、
-粘贴地址解析、Gemini 授权 URL 与令牌交换、Cloud Code 信封与 SSE 解包、
-项目号探测与回落、未登录与上游报错的转译、Today 短信与 Cookie 登录、
-消息折叠与流式切片。
-
-## 目录
+**安装（GitHub 源）**：Magpie → 插件 → 添加插件 → 填本仓库地址
 
 ```text
-index.mjs            插件入口（每个函数导出 = 一个供应商）
-src/loopback.mjs     回环回调服务器（手机浏览器登录用）
-src/gemini.mjs       Gemini Code Assist：OAuth 回调 + Cloud Code 信封
-src/today.mjs        Today：短信登录 / 会话 Cookie + 私有协议翻译
-src/channel.mjs      Key 渠道 → 插件函数的工厂
-src/catalog.mjs      目录抓取、归一、快照合并
-src/modelscope.mjs   魔搭（国内 / 国际）
-src/qiniu.mjs        七牛云 AI
-src/baizhi.mjs       百智云（Anthropic 协议）
-tests/               契约测试
-NOTICE.md            与上游、参考实现的关系
+https://github.com/Blackcat-guo/dsh-providers-hub-magpie
 ```
 
-## 已知限制
+**更新**：Magpie → 插件 → 本插件卡片 → **更新**（重新拉取仓库）。没有更新按钮的
+版本，移除后按上面地址重装即可；账号与 Key 存在 Magpie 自己的账号槽里，重装不丢。
+更新后确认版本为 **0.3.0**、供应商数量为 21。
 
-- Gemini 的模型表只声明 `gemini-3.8-flash` 一个模型（上游实测：裸名 404，必须带档位
-  后缀；`lite` 恒 404）。档位由提问强度决定，默认 `medium`。
-- Gemini 的配额卡（`retrieveUserQuotaSummary`）还没接，额度区显示空。
-- Today 的图片输入、工具调用都没有（上游不支持）。
-- 浏览器登录回调只在本机可用；把 Magpie 部署在容器/远程时，用「粘贴回调地址」兜底。
+**文件位置**：插件代码在 Magpie 的插件目录（通常 `~/.config/magpie/plugins/` 下对应
+仓库的子目录），凭据由 Magpie 自己保管（`~/.config/magpie/`），本插件**不写任何
+宿主文件**。
 
-## 许可
+## 性能
 
-MIT。渠道协议事实来自上游
-[dsh-providers-hub](https://github.com/iJetLi/dsh-providers-hub)，Today 协议移植自
-[magpie-today-plugin](https://github.com/wabxn514/magpie-today-plugin)，见 `NOTICE.md`。
+- 入口 `index.mjs` 只加载自有 6 个渠道（约 25 ms）；15 个社区渠道是懒加载，
+  第一次打开某个供应商才解析它的协议模块（首个约 45 ms，之后 0 ms）。
+- 社区渠道共用的 `aggregate` / `icons`（126 KB 图标表）只在首次用到社区渠道时加载。
+- 参考实现的快照写盘已关闭（`notify:false`），登录/刷新不再产生磁盘写入。
+- 图标以 data URI 随 provider 返回，Magpie 列表直接显示厂商 logo。
+
+## 已知边界
+
+- 协议随厂商接口变化，登录失败时先看 Magpie 的插件日志；上游模型目录拉不到会回落到
+  内置快照，不会让供应商变空。
+- **AutoClaw 桌面导入**会读取本机 AutoClaw 客户端文件（`src/hub/autoclaw.mjs`）。
+  手机上没有这些文件，读取直接失败；插件不会上传或外发文件内容。Magpie 的
+  「读取凭据」提示指的就是这条只读路径，介意的话只用粘贴登录。
+- 腾讯 Marvis 的新域名与 QQ / 微信 app id 仍待上游确认，登录可能失败。
+- Coze 设备码登录依赖包内 `vendor/coze-cli`（字节跳动 MIT 二进制）。
+
+## 开发
+
+```bash
+npm test          # 51 项：入口、渠道、Gemini/Today 登录、回环服务器
+```
+
+```text
+index.mjs               入口：每个函数导出 = 一个供应商
+src/channel.mjs         自有渠道的声明式工厂
+src/gemini.mjs          Gemini OAuth / Cloud Code
+src/today.mjs           Today 短信 + Cookie
+src/hub/providers.mjs   社区渠道懒加载注册表
+src/hub/*               社区渠道协议实现（MIT，改编自 Gyl1219/magpie-providers-hub）
+vendor/coze-cli         Coze 官方 CLI
+```
+
+## License
+
+MIT。本仓库自有代码 © Blackcat-guo；社区渠道代码改编自
+[Gyl1219/magpie-providers-hub](https://github.com/Gyl1219/magpie-providers-hub)（MIT），
+原文见 `LICENSE.mit-reference` 与 `NOTICE.md`。

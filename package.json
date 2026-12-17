@@ -1,7 +1,7 @@
 {
   "name": "dsh-providers-hub-magpie",
-  "version": "0.2.0",
-  "description": "dsh-providers-hub 的 Magpie 适配（二创，手机优先）：Gemini Code Assist 与 Today 支持手机浏览器回调登录，另有魔搭/七牛云/百智云 API Key 渠道",
+  "version": "0.3.0",
+  "description": "dsh-providers-hub 的 Magpie 二创（手机优先）：21 个供应商，浏览器登录走手机 Firefox 回环回调，带厂商图标与懒加载",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -10,8 +10,11 @@
   "files": [
     "index.mjs",
     "src/*.mjs",
+    "src/hub/**",
+    "vendor/**",
     "README.md",
     "LICENSE",
+    "LICENSE.mit-reference",
     "NOTICE.md"
   ],
   "keywords": [
@@ -26,7 +29,18 @@
     "gemini",
     "today",
     "oauth",
-    "loopback"
+    "loopback",
+    "astudio",
+    "accio",
+    "lobsterai",
+    "magicrew",
+    "autoclaw",
+    "loomy",
+    "monkeycode",
+    "qwenwork",
+    "coze",
+    "bohr",
+    "marvis"
   ],
   "license": "MIT",
   "repository": {
@@ -42,8 +56,8 @@
   "magpie": {
     "name": "Providers Hub（二创 · 手机优先）",
     "summary": {
-      "en": "Self-built Magpie port of dsh-providers-hub, mobile-first: Gemini Code Assist signs in through a browser OAuth loopback callback (works in mobile Firefox) and Today through an SMS code or a pasted session cookie; ModelScope, Qiniu AI and BaiZhiCloud take an API key.",
-      "zh": "dsh-providers-hub 的 Magpie 二创（手机优先）：Gemini Code Assist 用手机浏览器 OAuth 回环回调登录，Today 用短信验证码或粘贴会话 Cookie 登录，另有魔搭、七牛云、百智云 API Key 渠道。"
+      "en": "Self-built Magpie port of dsh-providers-hub, mobile-first: 21 providers with vendor icons. Browser sign-in uses a loopback callback (works in mobile Firefox); key and paste-based sign-in covered.",
+      "zh": "dsh-providers-hub 的 Magpie 二创（手机优先）：21 个供应商、厂商图标齐全。浏览器登录走本机回环回调（手机 Firefox 直接可用），另有 Key 与粘贴登录。"
     }
   }
 }

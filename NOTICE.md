@@ -17,3 +17,16 @@
 - 未复用上游代码：上游是 Cordis/DSH bundle（依赖 `@deepseek-ai/cordis` 的
   Service/reflect 体系），Magpie 的插件 ctx 没有这套，因此本包按 Magpie 的
   OpenCode 插件契约重写，不 import 上游任何模块。
+
+## 社区渠道（v0.3.0 起）
+
+`src/hub/` 下的渠道协议实现、`vendor/coze-cli/` 的调用方式与 `src/hub/icons.mjs`
+的厂商图标表改编自：
+
+- https://github.com/Gyl1219/magpie-providers-hub ，MIT，Copyright (c) 2026
+  DSH Providers Hub contributors。原文见 `LICENSE.mit-reference`。
+- 改编范围：保留其渠道协议（端点、鉴权、模型目录、凭证续期）与图标；本仓库改动：
+  - `src/hub/providers.mjs`：按渠道懒加载，入口不解析协议模块；
+  - 关闭参考实现的快照写盘（`notify:false`）；
+  - 入口 `index.mjs` 只导出供应商函数，自有 6 渠道与社区 15 渠道并存。
+- `vendor/coze-cli/`：字节跳动 Coze CLI，MIT，随包分发以便设备码登录。
