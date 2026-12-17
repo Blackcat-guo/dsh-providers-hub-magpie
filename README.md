@@ -20,8 +20,8 @@
 | AStudio（讯飞） | `hub-astudio` | 本机登录页 → 讯飞账号授权，回环回调 | ✅ Firefox |
 | Accio（阿里） | `hub-accio` | PKCE + 回环回调（国内 / 国际两个入口） | ✅ Firefox |
 | LobsterAI（有道龙虾） | `hub-lobsterai` | 门户 OAuth + 回环回调；可粘贴导入 | ✅ Firefox / 粘贴 |
-| 超级麦吉 MagiCrew（国内） | `hub-magicrew` | 本机登录页 + 回环回调 | ✅ Firefox |
-| MagiCrew（国际） | `hub-magicrew-intl` | 本机登录页 + 回环回调 | ✅ Firefox |
+| 超级麦吉 MagiCrew（国内） | `hub-magicrew` | 手机号短信验证码 / 密码；桌面 Chromium 一键浏览器登录 | ✅ Firefox |
+| MagiCrew（国际） | `hub-magicrew-intl` | 手机号短信验证码 / 密码；桌面 Chromium 一键浏览器登录 | ✅ Firefox |
 | AutoClaw（国际） | `hub-autoclaw` | 读取桌面端登录态，或粘贴凭据 | ✅ 粘贴 / ❌ 桌面导入 |
 | AutoClaw（国内） | `hub-autoclaw-cn` | 同上 | ✅ 粘贴 / ❌ 桌面导入 |
 | Loomy（讯飞） | `hub-loomy` | 本机登录页：微信扫码 / 手机短信 | ✅ Firefox |
@@ -50,6 +50,9 @@ Magpie 里独立开关、独立额度、独立故障转移。
 - Magpie 必须和浏览器在**同一台设备**上。Magpie 跑在另一台电脑或 Docker 里时，
   浏览器到不了容器内的 127.0.0.1，请改用该渠道提供的「粘贴凭据 / 粘贴回调地址」
   入口（LobsterAI、MonkeyCode、AutoClaw、Bohr 等有）。
+- 超级麦吉在手机 Firefox 里走「手机号 + 短信验证码」：纯 HTTP 发码、换令牌，
+  不依赖 Chromium；未注册的号会显示旋转验证码，拖正后即可发码。桌面有
+  Chromium 时额外提供「一键浏览器登录」（CDP 读 localStorage）。
 - 需要桌面 Chromium 的入口（Marvis、Bohr 的隔离窗口、AutoClaw 桌面导入）在手机上
   会明确报错，不会卡住；请换用上表里的粘贴入口。
 
@@ -63,7 +66,7 @@ https://github.com/Blackcat-guo/dsh-providers-hub-magpie
 
 **更新**：Magpie → 插件 → 本插件卡片 → **更新**（重新拉取仓库）。没有更新按钮的
 版本，移除后按上面地址重装即可；账号与 Key 存在 Magpie 自己的账号槽里，重装不丢。
-更新后确认版本为 **0.3.0**、供应商数量为 21。
+更新后确认版本为 **0.4.0**、供应商数量为 21。
 
 **文件位置**：插件代码在 Magpie 的插件目录（通常 `~/.config/magpie/plugins/` 下对应
 仓库的子目录），凭据由 Magpie 自己保管（`~/.config/magpie/`），本插件**不写任何
@@ -90,7 +93,7 @@ https://github.com/Blackcat-guo/dsh-providers-hub-magpie
 ## 开发
 
 ```bash
-npm test          # 51 项：入口、渠道、Gemini/Today 登录、回环服务器
+npm test          # 59 项：入口、渠道、Gemini/Today 登录、回环服务器
 ```
 
 ```text

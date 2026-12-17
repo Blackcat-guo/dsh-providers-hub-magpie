@@ -30,3 +30,12 @@
   - 关闭参考实现的快照写盘（`notify:false`）；
   - 入口 `index.mjs` 只导出供应商函数，自有 6 渠道与社区 15 渠道并存。
 - `vendor/coze-cli/`：字节跳动 Coze CLI，MIT，随包分发以便设备码登录。
+
+## 超级麦吉验证码登录（v0.4.0）
+
+`src/hub/magicrew-code-login.mjs`（手机号短信验证码登录，纯 HTTP）改编自：
+
+- https://github.com/MYCF711/magpie-magicrew-auth ，MIT，Copyright (c) 2026 MYCF711。
+  协议与实现来源：该仓库的 `src/captcha.mjs`（旋转验证码、keewood cookie 罐、
+  发码与换登录态）与 `src/headless.mjs`（组织码探测、建首个组织）。
+- 改编范围：裁成手机号一条链路，去掉识图模型与邮箱；组织码选择交给调用方校验。

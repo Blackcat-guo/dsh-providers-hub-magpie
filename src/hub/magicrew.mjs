@@ -31,6 +31,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { assignExpiryBands, debugLog } from './shared.mjs'
 import { isTrustedLoopbackRequest } from './login-security.mjs'
+import {
+  generateCaptcha,
+  verifyCaptcha,
+  sendSmsCode,
+  completeSmsLogin,
+} from './magicrew-code-login.mjs'
 
 const REQUEST_TIMEOUT_MS = 30_000
 /** api_key 只活 2 小时，提前 10 分钟续。 */
@@ -467,45 +473,72 @@ export function makeChannel(site) {
   const CHANNEL_ID = site.id
   const DISPLAY_NAME = site.displayName
 
-  /** 承载页 HTML：一键浏览器登录（推荐）/ 手机号+密码 / 粘贴 JWT。 */
-  function renderLoginPage() {
+  /** 承载页 HTML：手机验证码（手机首选）/ 一键浏览器登录（桌面）/ 手机号+密码 / 粘贴 JWT。 */
+  function renderLoginPage(hasChromium) {
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>登录 ${DISPLAY_NAME}</title>
 <style>
-  :root{color-scheme:light dark}
-  body{font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:460px;margin:40px auto;padding:0 20px}
-  h1{font-size:18px;margin:0 0 4px}
-  .sub{color:#888;font-size:12px;margin-bottom:20px}
-  label{display:block;font-size:12px;color:#666;margin:14px 0 4px}
-  input{width:100%;box-sizing:border-box;padding:9px 12px;border:1px solid #ccc;border-radius:8px;font-size:14px}
-  button{width:100%;padding:11px;margin-top:16px;border:0;border-radius:8px;background:#0ea5e9;color:#fff;font-size:15px;cursor:pointer}
-  button:disabled{opacity:.5;cursor:default}
-  .big{padding:14px;font-size:16px;background:#16a34a}
-  .err{color:#e11d48;font-size:13px;margin-top:12px;min-height:18px}
-  .ok{color:#16a34a;font-size:13px;margin-top:12px}
-  .hint{color:#888;font-size:12px;margin-top:8px;line-height:1.6}
+  :root{color-scheme:light dark;--accent:#0a84ff;--green:#34c759;--red:#ff3b30;--muted:#8e8e93;--line:rgba(128,128,128,.28)}
+  body{font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;max-width:460px;margin:32px auto;padding:0 20px;-webkit-text-size-adjust:100%}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:18px}
+  label{display:block;font-size:12px;color:var(--muted);margin:14px 0 4px}
+  input{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid var(--line);border-radius:10px;font-size:16px;background:transparent;color:inherit}
+  button{width:100%;padding:12px;margin-top:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font-size:15px;font-weight:500;cursor:pointer}
+  button:disabled{opacity:.45;cursor:default}
+  .big{padding:14px;font-size:16px;background:var(--green)}
+  .ghost{background:rgba(128,128,128,.18);color:inherit}
+  .err{color:var(--red);font-size:13px;margin-top:10px;min-height:18px}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.6}
+  .card{border:1px solid var(--line);border-radius:14px;padding:14px 14px 16px;margin-top:16px}
+  .card h2{font-size:15px;font-weight:600;margin:0}
+  .row{display:flex;gap:10px;align-items:flex-end}
+  .row > div{flex:1}
+  .row button{width:auto;white-space:nowrap;padding:11px 14px}
   details{margin-top:22px}
-  summary{cursor:pointer;color:#666;font-size:13px}
-  .sep{margin:22px 0 6px;border-top:1px solid #ddd;padding-top:14px;color:#999;font-size:12px}
+  summary{cursor:pointer;color:var(--muted);font-size:13px}
+  .sep{margin:20px 0 4px;color:var(--muted);font-size:12px}
+  #capWrap{display:none;margin-top:12px;text-align:center}
+  #capImg{width:200px;height:200px;object-fit:contain;transform-origin:center;transition:transform .05s linear}
+  input[type=range]{width:100%;margin-top:10px}
 </style></head><body>
 <h1>登录 ${DISPLAY_NAME}</h1>
 <div class="sub">${site.web}</div>
 
-<button id="browser" class="big">① 一键浏览器登录（推荐）</button>
-<div class="hint">点它 → 弹出浏览器窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书 登录 → 登录完成自动接上，无需回来点任何按钮。<br>选 <b>Google</b> 登录时：请点第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。
+<div class="card">
+  <h2>${hasChromium ? '① 手机号 + 短信验证码（推荐）' : '① 手机一键登录（短信验证码）'}</h2>
+  <div class="hint">${hasChromium ? '不用开浏览器，验证码直接发到手机。' : '手机 Firefox 直接可用，不需要 Chromium。填手机号 → 收短信 → 登录。'}</div>
+  <label>手机号</label>
+  <input id="smsPhone" inputmode="numeric" placeholder="不带国家码">
+  <div id="capWrap">
+    <div class="hint">拖动滑块把图片转正，然后点「确认」</div>
+    <img id="capImg" alt="旋转验证码">
+    <input id="capRange" type="range" min="0" max="359" value="0">
+  </div>
+  <button id="smsSend">发送验证码</button>
+  <label>短信验证码</label>
+  <input id="smsCode" inputmode="numeric" maxlength="6" placeholder="6 位数字">
+  <button id="smsLogin" class="big">登录</button>
+  <div class="err" id="smsErr"></div>
 </div>
-<button id="google-handoff">①′ 用我日常的浏览器走 Google 登录</button>
-<div class="hint">用你正在用的浏览器完成 Google 登录 → 登录完成回到这个页面的浏览器会自动接上。两只窗口就是同一张登录页，不要关第二个窗口。</div>
-<div class="err" id="err"></div>
 
-<div class="sep">或</div>
+${hasChromium ? `<div class="card">
+  <h2>①′ 一键浏览器登录（桌面 Chromium）</h2>
+  <div class="hint">点它 → 弹出浏览器窗口 → 在里面用微信 / 手机号 / 邮箱 / 飞书 登录 → 登录完成自动接上。<br>选 <b>Google</b> 登录时：请点下面第二个按钮，而不是在弹出的窗口里点你的 Google 账号 —— 插件自己那个窗口里的 Google 会被 Google 拒（「此浏览器或应用可能不安全」）。</div>
+  <button id="browser">①′ 一键浏览器登录</button>
+  <button id="google-handoff" class="ghost">用我日常的浏览器走 Google 登录</button>
+  <div class="err" id="err"></div>
+</div>` : `<div class="hint" style="margin-top:14px">本机没有桌面 Chromium（Chrome / Edge / Brave）。上面的短信登录就是手机 Firefox 的一键登录方式。</div>`}
 
-<label>手机号</label>
-<input id="phone" inputmode="numeric" placeholder="不带国家码">
-<label>密码</label>
-<input id="password" type="password" placeholder="登录密码">
-<button id="go">② 手机号 + 密码登录</button>
+<div class="card">
+  <h2>② 手机号 + 密码登录</h2>
+  <label>手机号</label>
+  <input id="phone" inputmode="numeric" placeholder="不带国家码">
+  <label>密码</label>
+  <input id="password" type="password" placeholder="登录密码">
+  <button id="go" class="ghost">手机号 + 密码登录</button>
+</div>
 
 <details>
   <summary>③ 或者直接粘贴 JWT + 组织码</summary>
@@ -514,56 +547,128 @@ export function makeChannel(site) {
   <input id="jwt" placeholder="eyJ...">
   <label>组织码 organization-code</label>
   <input id="org" placeholder="organization-code">
-  <button id="go-jwt" style="background:#475569">用 JWT 登录</button>
+  <button id="go-jwt" class="ghost">用 JWT 登录</button>
 </details>
 
 <script>
 const $ = (id) => document.getElementById(id)
-const errEl = $('err')
-const err = (m) => { errEl.textContent = m }
-const okScreen = () => { document.body.innerHTML = '<h1>登录成功</h1><div class="ok">可以关闭此页面返回 magpie</div>' }
+const smsErr = $('smsErr')
+const okScreen = () => { document.body.innerHTML = '<h1>登录成功</h1><div class="hint" style="margin-top:10px">可以关闭此页面返回 magpie</div>' }
 async function post(path, body) {
   const r = await fetch(path, { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body || {}) })
   return r.json()
 }
-$('browser').addEventListener('click', async () => {
-  $('browser').disabled = true
-  $('google-handoff').disabled = false
-  err('已弹出浏览器，请在里面完成登录…（登录成功后这里会自动跳转）')
+let capToken = ''
+let lastPhone = ''
+let coolUntil = 0
+let coolTimer = null
+function cooldown(sec) {
+  const btn = $('smsSend')
+  coolUntil = Date.now() + sec * 1000
+  const tick = () => {
+    const left = Math.ceil((coolUntil - Date.now()) / 1000)
+    if (left > 0) { btn.disabled = true; btn.textContent = '重新发送 (' + left + 's)'; return }
+    btn.disabled = false; btn.textContent = '发送验证码'; clearInterval(coolTimer); coolTimer = null
+  }
+  clearInterval(coolTimer); tick(); coolTimer = setInterval(tick, 500)
+}
+$('capRange').addEventListener('input', () => {
+  $('capImg').style.transform = 'rotate(' + $('capRange').value + 'deg)'
+})
+async function sendStep() {
+  const phone = $('smsPhone').value.trim().replace(/[^0-9]/g, '')
+  if (!phone) return (smsErr.textContent = '先填手机号')
+  if (capToken) {
+    const deg = Number($('capRange').value)
+    smsErr.textContent = '验证中…'
+    $('smsSend').disabled = true
+    try {
+      const r = await post('/api/sms-captcha', { phone, token: capToken, deg })
+      if (!r.ok) throw new Error(r.message || '验证失败')
+      capToken = ''
+      $('capWrap').style.display = 'none'
+      $('smsSend').textContent = '发送验证码'
+      smsErr.textContent = ''
+      cooldown(60)
+      $('smsCode').focus()
+    } catch (e) { smsErr.textContent = e.message; $('smsSend').disabled = false }
+    return
+  }
+  smsErr.textContent = '发送中…'
+  $('smsSend').disabled = true
   try {
-    const r = await post('/api/browser-login')
-    if (!r.ok) throw new Error(r.message || '浏览器登录失败')
+    const r = await post('/api/sms-start', { phone })
+    if (!r.ok) throw new Error(r.message || '发送失败')
+    if (r.needCaptcha) {
+      capToken = r.token
+      lastPhone = phone
+      $('capImg').src = r.image
+      $('capRange').value = 0
+      $('capImg').style.transform = 'rotate(0deg)'
+      $('capWrap').style.display = 'block'
+      $('smsSend').textContent = '确认旋转并发送'
+      $('smsSend').disabled = false
+      smsErr.textContent = '这个号还没注册过：先拖动滑块把图片转正，再点「确认旋转并发送」'
+      return
+    }
+    smsErr.textContent = ''
+    cooldown(60)
+    $('smsCode').focus()
+  } catch (e) { smsErr.textContent = e.message; $('smsSend').disabled = false }
+}
+$('smsSend').addEventListener('click', sendStep)
+$('smsLogin').addEventListener('click', async () => {
+  const phone = $('smsPhone').value.trim().replace(/[^0-9]/g, '')
+  const code = $('smsCode').value.trim()
+  if (!phone) return (smsErr.textContent = '先填手机号')
+  if (!/^[0-9]{4,8}$/.test(code)) return (smsErr.textContent = '填短信验证码')
+  $('smsLogin').disabled = true
+  smsErr.textContent = '登录中…'
+  try {
+    const r = await post('/api/sms-login', { phone, code })
+    if (!r.ok) throw new Error(r.message || '登录失败')
     okScreen()
-  } catch (e) { err(e.message); $('browser').disabled = false }
+  } catch (e) { smsErr.textContent = e.message; $('smsLogin').disabled = false }
 })
-$('google-handoff').addEventListener('click', async () => {
-  $('google-handoff').disabled = true
-  err('已切到你日常的浏览器窗口完成 Google 登录…（两只窗口就是同一张登录页）')
-  try {
-    const r = await post('/api/google-handoff')
-    if (!r.ok) throw new Error(r.message || '交接失败')
-    err('已用日常浏览器打开登录页 —— 完成后回到弹出浏览器窗口会自动接上')
-  } catch (e) { err(e.message); $('google-handoff').disabled = false }
-})
+if ($('browser')) {
+  $('browser').addEventListener('click', async () => {
+    $('browser').disabled = true
+    $('err').textContent = '已弹出浏览器，请在里面完成登录…（登录成功后这里会自动跳转）'
+    try {
+      const r = await post('/api/browser-login')
+      if (!r.ok) throw new Error(r.message || '浏览器登录失败')
+      okScreen()
+    } catch (e) { $('err').textContent = e.message; $('browser').disabled = false }
+  })
+  $('google-handoff').addEventListener('click', async () => {
+    $('google-handoff').disabled = true
+    $('err').textContent = '已切到你日常的浏览器窗口完成 Google 登录…（两只窗口就是同一张登录页）'
+    try {
+      const r = await post('/api/google-handoff')
+      if (!r.ok) throw new Error(r.message || '交接失败')
+      $('err').textContent = '已用日常浏览器打开登录页 —— 完成后回到弹出浏览器窗口会自动接上'
+    } catch (e) { $('err').textContent = e.message; $('google-handoff').disabled = false }
+  })
+}
 $('go').addEventListener('click', async () => {
   const phone = $('phone').value.trim(), password = $('password').value
-  if (!phone || !password) return err('填手机号和密码')
-  $('go').disabled = true; err('登录中…')
+  if (!phone || !password) return (smsErr.textContent = '填手机号和密码')
+  $('go').disabled = true; smsErr.textContent = '登录中…'
   try {
     const r = await post('/api/login', { phone, password })
     if (!r.ok) throw new Error(r.message || '登录失败')
     okScreen()
-  } catch (e) { err(e.message) } finally { $('go').disabled = false }
+  } catch (e) { smsErr.textContent = e.message } finally { $('go').disabled = false }
 })
 $('go-jwt').addEventListener('click', async () => {
   const token = $('jwt').value.trim(), organizationCode = $('org').value.trim()
-  if (!token) return err('填 JWT')
-  err('校验中…')
+  if (!token) return (smsErr.textContent = '填 JWT')
+  smsErr.textContent = '校验中…'
   try {
     const r = await post('/api/login-jwt', { token, organizationCode })
     if (!r.ok) throw new Error(r.message || 'JWT 无效')
     okScreen()
-  } catch (e) { err(e.message) }
+  } catch (e) { smsErr.textContent = e.message }
 })
 </script>
 </body></html>`
@@ -605,6 +710,14 @@ $('go-jwt').addEventListener('click', async () => {
     let activeBrowserSession
     const markDefaultBound = () => { if (activeBrowserSession) activeBrowserSession.defaultProfileBound = true }
 
+    // 本机有没有桌面 Chromium（决定登录页显示「一键浏览器登录」还是「手机验证码登录」）
+    let hasChromium = false
+    try {
+      const { findBrowser } = await import('./magicrew-browser.mjs')
+      hasChromium = Boolean(findBrowser())
+    } catch { /* ignore */ }
+    const smsCooldown = new Map()
+
     // ⚠ 先声明再在 listen 决议后赋值（同 astudio）：handler 要读它做同源校验。
     let port = 0
     server = createServer(async (req, res) => {
@@ -619,7 +732,7 @@ $('go-jwt').addEventListener('click', async () => {
         }
         if (pathname === '/' || pathname === '/login') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-          res.end(renderLoginPage())
+          res.end(renderLoginPage(hasChromium))
           return
         }
         if (pathname === '/api/login') {
@@ -660,6 +773,79 @@ $('go-jwt').addEventListener('click', async () => {
             apiKeyExpiresAt: gw.apiKeyExpiresAt,
             refreshTokenExpiresAt: gw.refreshTokenExpiresAt,
           })
+          return
+        }
+        if (pathname === '/api/sms-start') {
+          // 手机验证码登录：先探一次（已注册的号免旋转验证），再发短信
+          const body = await new Response(req).json().catch(() => ({}))
+          const phone = String(body.phone ?? '').replace(/[^0-9]/g, '')
+          if (phone.length < 6) return sendJson(res, 200, { ok: false, message: '手机号不正确' })
+          const now = Date.now()
+          if (now - (smsCooldown.get(phone) ?? 0) < 60_000) {
+            return sendJson(res, 200, { ok: false, message: '刚发过验证码，请稍等一会再试' })
+          }
+          try {
+            const cap = await generateCaptcha(site, { mobile: phone })
+            if (cap.registered) {
+              const sent = await sendSmsCode(site, { mobile: phone }, cap.businessToken)
+              if (!sent.ok) return sendJson(res, 200, { ok: false, message: sent.message })
+              smsCooldown.set(phone, now)
+              return sendJson(res, 200, { ok: true, stage: 'code' })
+            }
+            return sendJson(res, 200, { ok: true, needCaptcha: true, token: cap.token, image: cap.image })
+          } catch (error) {
+            return sendJson(res, 200, { ok: false, message: error?.message ?? String(error) })
+          }
+        }
+        if (pathname === '/api/sms-captcha') {
+          // 新号：提交旋转角度过验证，然后发短信
+          const body = await new Response(req).json().catch(() => ({}))
+          const phone = String(body.phone ?? '').replace(/[^0-9]/g, '')
+          const token = String(body.token ?? '')
+          const deg = Number(body.deg)
+          if (!phone || !token) return sendJson(res, 200, { ok: false, message: '缺少验证码信息' })
+          if (!Number.isFinite(deg)) return sendJson(res, 200, { ok: false, message: '角度不正确' })
+          try {
+            const v = await verifyCaptcha(site, { token, deg, mobile: phone })
+            if (!v.ok) return sendJson(res, 200, { ok: false, message: v.message })
+            const sent = await sendSmsCode(site, { mobile: phone }, v.businessToken)
+            if (!sent.ok) return sendJson(res, 200, { ok: false, message: sent.message })
+            smsCooldown.set(phone, Date.now())
+            return sendJson(res, 200, { ok: true, stage: 'code' })
+          } catch (error) {
+            return sendJson(res, 200, { ok: false, message: error?.message ?? String(error) })
+          }
+        }
+        if (pathname === '/api/sms-login') {
+          // 短信验证码换登录态 → 签发 api_key
+          const body = await new Response(req).json().catch(() => ({}))
+          const phone = String(body.phone ?? '').replace(/[^0-9]/g, '')
+          const code = String(body.code ?? '').trim()
+          if (!phone || !code) return sendJson(res, 200, { ok: false, message: '填手机号和验证码' })
+          try {
+            const creds = await completeSmsLogin(site, {
+              mobile: phone,
+              code,
+              redirect: `${site.web}/login`,
+              verify: async (organizationCode, token) => {
+                await fetchPoints(site, { token, organizationCode })
+                return true
+              },
+            })
+            const gw = await issueGatewayKey(site, { token: creds.jwt, organizationCode: creds.org })
+            sendJson(res, 200, { ok: true })
+            settle(true, {
+              token: creds.jwt,
+              organizationCode: creds.org,
+              nickname: await resolveNickname(site, { token: creds.jwt, organizationCode: creds.org }),
+              apiKey: gw.apiKey,
+              refreshToken: gw.refreshToken,
+              apiKeyExpiresAt: gw.apiKeyExpiresAt,
+              refreshTokenExpiresAt: gw.refreshTokenExpiresAt,
+            })
+          } catch (error) {
+            sendJson(res, 200, { ok: false, message: error?.message ?? String(error) })
+          }
           return
         }
         if (pathname === '/api/browser-login') {
