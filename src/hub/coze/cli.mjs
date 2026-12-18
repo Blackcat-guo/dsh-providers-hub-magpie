@@ -1,8 +1,9 @@
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const maxRecord = 8 * 1024 * 1024;
@@ -137,24 +138,129 @@ export function readRecords(stream, onRecord) {
 }
 
 // Under Bun the CLI must run on a real Node >= 22.13. A GUI app's PATH often
-// has no Node at all, so check the version up front and say exactly what is
-// missing instead of failing later with a generic spawn error.
-function assertNodeRuntime(node) {
-  let out;
-  try {
-    out = execFileSync(node, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      throw new CozeError("找不到 Node.js：扣子登录需要 Node.js 22.13 或更新版本，请先安装并确保在 PATH 中，再重试。");
+// has no Node at all (Android/Termux, Electron, a .app launched from Finder),
+// so resolve it explicitly instead of trusting PATH, and say exactly what was
+// tried when nothing qualifies. MAGPIE_COZE_NODE always wins.
+const minNode = { major: 22, minor: 13 };
+let cachedNode = null;
+
+export function parseNodeVersion(text) {
+  const m = /^v?(\d+)\.(\d+)/.exec(String(text ?? "").trim());
+  return m ? { major: Number(m[1]), minor: Number(m[2]), text: String(text).trim() } : null;
+}
+
+export function isSupportedNode(parsed) {
+  return Boolean(parsed)
+    && (parsed.major > minNode.major || (parsed.major === minNode.major && parsed.minor >= minNode.minor));
+}
+
+/** 候选 node 可执行文件：显式环境变量 → PATH → 常见安装目录。 */
+export function nodeCandidates({ platform = process.platform, env = process.env } = {}) {
+  const exe = platform === "win32" ? "node.exe" : "node";
+  const seen = new Set();
+  const out = [];
+  const add = (candidate) => {
+    if (!candidate) return;
+    const key = platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(candidate);
+  };
+  add(env.MAGPIE_COZE_NODE);
+  add(env.MAGPIE_NODE);
+  add(env.NODE_BINARY);
+  const sep = platform === "win32" ? ";" : ":";
+  for (const dir of String(env.PATH ?? env.Path ?? "").split(sep)) {
+    if (dir) add(join(dir, exe));
+  }
+  const home = env.HOME || env.USERPROFILE || "";
+  if (platform === "win32") {
+    const bases = [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs")];
+    for (const base of bases) if (base) add(join(base, "nodejs", exe));
+  } else {
+    for (const dir of ["/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin", "/opt/node/bin", "/snap/bin", "/data/data/com.termux/files/usr/bin"]) {
+      add(join(dir, exe));
     }
-    throw new CozeError("无法运行 Node.js 检查版本：扣子登录需要 Node.js 22.13 或更新版本。");
+    if (home) {
+      for (const dir of [".nvm/current/bin", ".volta/bin", ".fnm/current/bin", ".asdf/shims", "n/bin", ".local/bin", "local/bin"]) {
+        add(join(home, dir, exe));
+      }
+    }
   }
-  const m = /^v?(\d+)\.(\d+)/.exec(out);
-  const major = m ? Number(m[1]) : 0;
-  const minor = m ? Number(m[2]) : 0;
-  if (major < 22 || (major === 22 && minor < 13)) {
-    throw new CozeError(`扣子登录需要 Node.js 22.13 或更新版本，当前是 ${out || "未知版本"}。请升级 Node.js 后重试。`);
+  return out;
+}
+
+/** nvm / asdf 装了多个版本时按版本号从高到低补进候选。 */
+export function versionedNodeCandidates({ platform = process.platform, env = process.env } = {}) {
+  if (platform === "win32") return [];
+  const home = env.HOME || env.USERPROFILE || "";
+  if (!home) return [];
+  const exe = "node";
+  const roots = [
+    { dir: join(home, ".nvm", "versions", "node"), bin: ["bin", exe] },
+    { dir: join(home, ".asdf", "installs", "nodejs"), bin: ["bin", exe] },
+    { dir: join(home, ".local", "share", "fnm", "node-versions"), bin: ["installation", "bin", exe] },
+  ];
+  const found = [];
+  for (const root of roots) {
+    let names;
+    try { names = readdirSync(root.dir); } catch { continue; }
+    const sorted = names
+      .filter((name) => /^v?\d+\.\d+/.test(name))
+      .sort((left, right) => {
+        const [a, b] = [left, right].map((name) => String(name).replace(/^v/, "").split(".").map(Number));
+        return (b[0] - a[0]) || (b[1] - a[1]) || ((b[2] || 0) - (a[2] || 0));
+      });
+    for (const name of sorted) found.push(join(root.dir, name, ...root.bin));
   }
+  return found;
+}
+
+function probeNode(candidate) {
+  try {
+    const out = execFileSync(candidate, ["--version"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      stdio: ["ignore", "pipe", "ignore"],
+      // Electron 的可执行文件只有在 ELECTRON_RUN_AS_NODE 下才按 node 运行。
+      env: process.versions.electron && candidate === process.execPath
+        ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" }
+        : process.env,
+    }).trim();
+    return parseNodeVersion(out);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveNodeRuntime({
+  platform = process.platform,
+  env = process.env,
+  execPath = process.execPath,
+  bun = Boolean(process.versions.bun),
+  probe = probeNode,
+} = {}) {
+  if (cachedNode && probe === probeNode) return cachedNode;
+  const candidates = nodeCandidates({ platform, env });
+  // 宿主自己就是 Node（node 或 Electron）时优先用它，省一次外部依赖。
+  if (!bun && execPath) candidates.unshift(execPath);
+  candidates.push(...versionedNodeCandidates({ platform, env }));
+  const tooOld = [];
+  for (const candidate of candidates) {
+    const parsed = probe(candidate);
+    if (isSupportedNode(parsed)) {
+      if (probe === probeNode) cachedNode = candidate;
+      return candidate;
+    }
+    if (parsed) tooOld.push(`${candidate}（${parsed.text}）`);
+  }
+  const detail = tooOld.length
+    ? `找到的 node 版本过低：${tooOld.slice(0, 3).join("、")}`
+    : "PATH 和常见安装目录里都没有 node";
+  throw new CozeError(
+    `扣子登录需要 Node.js ${minNode.major}.${minNode.minor} 或更新版本（${detail}）。`
+    + "请安装 Node.js，或用环境变量 MAGPIE_COZE_NODE 指向 node 可执行文件的绝对路径后重试。"
+  );
 }
 
 async function runCli(directory, env, args, { input = "", signal, onRecord } = {}) {
@@ -163,10 +269,16 @@ async function runCli(directory, env, args, { input = "", signal, onRecord } = {
   // its dependency set and never pull the unpinned `skills@latest` at install.
   const bin = fileURLToPath(new URL("../../vendor/coze-cli/bin/main", import.meta.url));
   // Under Bun (magpie's plugin host) process.execPath is bun, but @coze/cli only
-  // runs on Node >= 22.13. A GUI app's PATH often has no `node`, so prefer the
-  // Node the host exports and only fall back to PATH when nothing better exists.
-  const node = process.versions.bun ? "node" : process.execPath;
-  if (process.versions.bun) assertNodeRuntime(node);
+  // runs on Node >= 22.13. Resolve a real Node up front (see resolveNodeRuntime)
+  // and put its directory first on the child's PATH so the CLI's own lookups
+  // find the same binary.
+  const node = resolveNodeRuntime();
+  if (isAbsolute(node)) {
+    const dir = dirname(node);
+    const sep = process.platform === "win32" ? ";" : ":";
+    const parts = String(env.PATH || "").split(sep).filter(Boolean);
+    if (!parts.includes(dir)) env.PATH = [dir, ...parts].join(sep);
+  }
   const child = spawn(node, [bin, ...args, "--format", "json", "--no-color"], {
     cwd: directory, env, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"],
   });
@@ -182,7 +294,7 @@ async function runCli(directory, env, args, { input = "", signal, onRecord } = {
   const spawned = new Promise((resolve, reject) => {
     child.once("error", (error) => reject(new CozeError(
       error.code === "ENOENT"
-        ? "找不到可用的 Node.js（扣子 CLI 需要 22.13 或更新版本）。请安装 Node.js 后重试。"
+        ? "找不到可用的 Node.js（扣子 CLI 需要 22.13 或更新版本）。请安装 Node.js，或用 MAGPIE_COZE_NODE 指定 node 路径后重试。"
         : "无法启动扣子 CLI。"
     )));
     child.once("spawn", resolve);
